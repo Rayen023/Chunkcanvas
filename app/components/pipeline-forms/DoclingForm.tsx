@@ -60,8 +60,11 @@ export default function DoclingForm({ ext }: { ext: string }) {
   }, [doclingEndpoint]);
 
   useEffect(() => {
-    checkVllm();
-    checkDocling();
+    const timer = setTimeout(() => {
+      void checkVllm();
+      void checkDocling();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [checkVllm, checkDocling]);
 
   const [showExample, setShowExample] = useState(false);

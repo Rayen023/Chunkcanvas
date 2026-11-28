@@ -336,20 +336,23 @@ export default function Home() {
 
   useEffect(() => {
     if ((parsedContent || parsedResults.length > 0) && !isParsing) {
-      setIsChunkPreviewPending(true);
+      const pendingTimer = setTimeout(() => {
+        setIsChunkPreviewPending(true);
+      }, 0);
       const timer = setTimeout(() => {
-        handleChunk();
+        setIsChunkPreviewPending(false);
+        void handleChunk();
       }, 400);
-      return () => clearTimeout(timer);
+      return () => {
+        clearTimeout(pendingTimer);
+        clearTimeout(timer);
+      };
     }
-    setIsChunkPreviewPending(false);
-  }, [chunkingParams, parsedResults, parsedContent, isParsing, handleChunk]);
-
-  useEffect(() => {
-    if (isChunking) {
+    const clearTimer = setTimeout(() => {
       setIsChunkPreviewPending(false);
-    }
-  }, [isChunking]);
+    }, 0);
+    return () => clearTimeout(clearTimer);
+  }, [chunkingParams, parsedResults, parsedContent, isParsing, handleChunk]);
 
   const pipelinesByExt = useAppStore((s) => s.pipelinesByExt);
 

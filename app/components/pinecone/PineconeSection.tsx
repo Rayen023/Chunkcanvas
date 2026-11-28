@@ -356,7 +356,10 @@ export default function PineconeSection() {
 
   useEffect(() => {
     if (selectedDb !== "chroma") return;
-    fetchChromaDatabases();
+    const timer = setTimeout(() => {
+      void fetchChromaDatabases();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [
     selectedDb,
     chromaMode,
@@ -368,7 +371,10 @@ export default function PineconeSection() {
 
   useEffect(() => {
     if (selectedDb !== "chroma" || !chromaDatabase) return;
-    fetchChromaCollections();
+    const timer = setTimeout(() => {
+      void fetchChromaCollections();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [selectedDb, chromaDatabase, fetchChromaCollections]);
 
   // Fetch namespaces when index is set

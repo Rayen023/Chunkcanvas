@@ -61,7 +61,10 @@ export default function OllamaForm({ ext }: { ext: string }) {
   }, [endpoint]);
 
   useEffect(() => {
-    fetchModels();
+    const timer = setTimeout(() => {
+      void fetchModels();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [fetchModels]);
 
   // Filter to vision-capable models only (for PDF/image parsing)

@@ -342,12 +342,19 @@ def get_content(
     if metric not in {"cosine", "l2", "ip"}:
         metric = "cosine"
 
-    all_items = []
+    parsed_entries: list[tuple[int, Any]] = []
     for key, value in records.items():
         try:
             item_id = int(key)
         except Exception:
             continue
+        parsed_entries.append((item_id, value))
+
+    parsed_entries.sort(key=lambda entry: entry[0])
+    page_entries = parsed_entries[offset : offset + limit]
+
+    page: list[RecordView] = []
+    for item_id, value in page_entries:
         text = value.get("text", "") if isinstance(value, dict) else ""
         metadata = value.get("metadata", {}) if isinstance(value, dict) else {}
         embedding_preview: list[float] = []
@@ -356,22 +363,19 @@ def get_content(
             embedding_preview = [float(v) for v in vector[:preview_dim]]
         except Exception:
             embedding_preview = []
-        all_items.append(
-            {
-                "id": item_id,
-                "text": text,
-                "metadata": metadata,
-                "embedding_preview": embedding_preview,
-            }
+        page.append(
+            RecordView(
+                id=item_id,
+                text=text,
+                metadata=metadata,
+                embedding_preview=embedding_preview,
+            )
         )
-
-    all_items.sort(key=lambda item: item["id"])
-    page = all_items[offset : offset + limit]
 
     return ContentResponse(
         db_path=str(db_file),
         total=index.ntotal,
         dimension=index.d,
         metric=metric,
-        items=[RecordView(**item) for item in page],
+        items=page,
     )

@@ -159,15 +159,18 @@ export default function EmbeddingsSection() {
   };
 
   useEffect(() => {
-    let interval: NodeJS.Timeout;
-    if (isEmbedding) {
-      interval = setInterval(() => {
-        setEmbeddingTimer((t) => t + 1);
-      }, 1000);
-    } else {
+    if (!isEmbedding) return;
+    const start = Date.now();
+    const resetTimer = setTimeout(() => {
       setEmbeddingTimer(0);
-    }
-    return () => clearInterval(interval);
+    }, 0);
+    const interval = setInterval(() => {
+      setEmbeddingTimer(Math.floor((Date.now() - start) / 1000));
+    }, 1000);
+    return () => {
+      clearTimeout(resetTimer);
+      clearInterval(interval);
+    };
   }, [isEmbedding]);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -257,9 +260,11 @@ export default function EmbeddingsSection() {
   }, [ollamaEmbeddingEndpoint]);
 
   useEffect(() => {
-    if (embeddingProvider === "ollama") {
-      fetchOllamaEmbedModels();
-    }
+    if (embeddingProvider !== "ollama") return;
+    const timer = setTimeout(() => {
+      void fetchOllamaEmbedModels();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [embeddingProvider, fetchOllamaEmbedModels]);
 
   // Ensure selected Ollama embedding model is valid

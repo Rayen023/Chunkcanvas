@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import tempfile
@@ -100,7 +101,7 @@ async def parse_document(
 
         converter = _build_converter(vllm_url=vllm_url, timeout=timeout)
 
-        result = converter.convert(tmp_path)
+        result = await asyncio.to_thread(converter.convert, tmp_path)
 
         if result.status != ConversionStatus.SUCCESS:
 
@@ -169,7 +170,7 @@ async def parse_document_stream(
                 "progress", {"status": "converting", "page": 0, "total_pages": 0}
             )
 
-            result = converter.convert(tmp_path)
+            result = await asyncio.to_thread(converter.convert, tmp_path)
 
             if result.status != ConversionStatus.SUCCESS:
 

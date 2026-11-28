@@ -85,13 +85,12 @@ export default function OpenRouterForm({ ext }: { ext: string }) {
   }, [maxPages]);
 
   useEffect(() => {
-    if (!isPdf || pdfFiles.length === 0) {
-      setPageMap(new Map());
-      return;
-    }
-
     let cancelled = false;
     const countAllPages = async () => {
+      if (!isPdf || pdfFiles.length === 0) {
+        if (!cancelled) setPageMap(new Map());
+        return;
+      }
       try {
         const { PDFDocument } = await import("pdf-lib");
         const results = new Map<string, number>();
@@ -122,8 +121,13 @@ export default function OpenRouterForm({ ext }: { ext: string }) {
         console.error("Failed to count PDF pages:", err);
       }
     };
-    countAllPages();
-    return () => { cancelled = true; };
+    const timer = setTimeout(() => {
+      void countAllPages();
+    }, 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [pdfFiles, isPdf, setPagesPerBatch, pagesPerBatch]);
 
   // Auto-fill env key once
@@ -159,7 +163,10 @@ export default function OpenRouterForm({ ext }: { ext: string }) {
   }, [apiKey]);
 
   useEffect(() => {
-    fetchModels();
+    const timer = setTimeout(() => {
+      void fetchModels();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [fetchModels]);
 
   const filteredModels = useMemo(() => {

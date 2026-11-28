@@ -403,7 +403,7 @@ export async function processPdfWithOllama(
     unloadOllamaModel(model, endpoint).catch(() => {});
     Promise.resolve()
       .then(() => pdf.cleanup())
-      .then(() => pdf.destroy())
+      .then(() => loadingTask.destroy())
       .catch(() => {});
   }
 

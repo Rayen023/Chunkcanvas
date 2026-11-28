@@ -85,9 +85,11 @@ export default function MongodbSection() {
 
   // Initial fetch
   useEffect(() => {
-    if (mongodbUri) {
-      refreshResources();
-    }
+    if (!mongodbUri) return;
+    const timer = setTimeout(() => {
+      void refreshResources();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [mongodbUri, refreshResources]);
 
   const handleGenerateScript = useCallback(async () => {

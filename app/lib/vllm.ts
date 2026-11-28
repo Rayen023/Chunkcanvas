@@ -260,7 +260,7 @@ ${text}`;
   } finally {
     Promise.resolve()
       .then(() => pdf.cleanup())
-      .then(() => pdf.destroy())
+      .then(() => loadingTask.destroy())
       .catch(() => {});
   }
 
