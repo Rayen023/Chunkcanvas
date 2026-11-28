@@ -2,7 +2,8 @@ FROM ghcr.io/astral-sh/uv:python3.11-bookworm-slim
 
 WORKDIR /app
 
-ENV UV_COMPILE_BYTECODE=1
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_NO_CACHE=1
 
 COPY pyproject.toml uv.lock README.md ./
 
