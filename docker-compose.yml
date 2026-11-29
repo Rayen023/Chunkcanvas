@@ -35,7 +35,7 @@ services:
     ports:
       - "127.0.0.1:8010:8010"
     volumes:
-      - ${CHUNKCANVAS_FAISS_DATA:-./backend/data}:/app/data
+      - chunkcanvas-faiss-data:/app/data
     env_file:
       - path: .env.local
         required: false
@@ -61,10 +61,16 @@ services:
     ports:
       - "127.0.0.1:8030:8000"
     volumes:
-      - ${CHUNKCANVAS_CHROMA_DATA:-./backend/my_chroma_data}:/data
+      - chunkcanvas-chroma-data:/data
     environment:
       - IS_PERSISTENT=TRUE
       - PERSIST_DIRECTORY=/data
       - ANONYMIZED_TELEMETRY=FALSE
       - CHROMA_SERVER_CORS_ALLOWED_ORIGINS=*
     restart: unless-stopped
+
+volumes:
+  chunkcanvas-faiss-data:
+    external: true
+  chunkcanvas-chroma-data:
+    external: true
