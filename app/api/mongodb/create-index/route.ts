@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { MongoClient } from "mongodb";
+import { mongodbProblem } from "@/app/lib/hosts";
 
 export async function POST(request: NextRequest) {
   try {
@@ -9,10 +10,18 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, message: "Missing required fields" }, { status: 400 });
     }
 
+    const problem = mongodbProblem(request, uri);
+    if (problem) {
+      return NextResponse.json({ success: false, message: problem }, { status: 403 });
+    }
+
     const client = new MongoClient(uri);
     try {
       await client.connect();
       const db = client.db(database);
+      // Atlas cannot index a collection that does not exist yet.
+      const existing = await db.listCollections({ name: collection }).toArray();
+      if (existing.length === 0) await db.createCollection(collection);
       const coll = db.collection(collection);
 
       const indexDescription = {

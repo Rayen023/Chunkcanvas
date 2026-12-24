@@ -1,393 +1,212 @@
-import { PIPELINE } from "./constants";
-import type { PageStreamCallback, PdfEngine, ProgressCallback } from "./types";
+import type { CloudRequest } from "./cloud";
+import { readDocx, readEpub, readPptx, readText } from "./documents";
+import { isCustom, isMediaKind, isModelParser, KIND_LABELS } from "./files";
+import { withoutHeic } from "./heic";
+import { htmlToMarkdown } from "./markdown";
+import { partsToText, readPdfText, type PartsOptions } from "./pdf";
+import { readTable, tableToText } from "./spreadsheet";
+import {
+  apiKeyOf,
+  endpointOf,
+  parserServer,
+  parsingModelFor,
+  promptFor,
+  promptToSend,
+  providerLabel,
+  type Preferences,
+} from "./store";
+import type {
+  CloudProvider,
+  CustomId,
+  DocFile,
+  KeyName,
+  MediaKind,
+  PdfPart,
+} from "./types";
 
-async function parsePdfText(file: File): Promise<string> {
-  const pdfjsLib = await import("pdfjs-dist");
-  pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+type Parsed = Partial<DocFile> & { content: string };
 
-  const arrayBuffer = await file.arrayBuffer();
-  const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
-  const pdf = await loadingTask.promise;
-  const pages: string[] = [];
-
-  try {
-    for (let i = 1; i <= pdf.numPages; i++) {
-      const page = await pdf.getPage(i);
-      const content = await page.getTextContent();
-      const text = content.items
-        .map((item) => ("str" in item ? (item.str ?? "") : ""))
-        .join(" ");
-      pages.push(text);
-    }
-  } finally {
-    Promise.resolve()
-      .then(() => pdf.cleanup())
-      .then(() => loadingTask.destroy())
-      .catch(() => {});
-  }
-
-  return pages.join("\n\n");
+/** What is missing before a file can be parsed, or null when it is ready. */
+export function missingSetup(
+  file: DocFile,
+  prefs: Preferences,
+): "key" | "address" | "model" | null {
+  const { parser, kind } = file;
+  if (!isModelParser(parser) || !isMediaKind(kind)) return null;
+  if (isCustom(parser)) {
+    if (!endpointOf(prefs, parser, null)) return "address";
+  } else if (!parserServer(parser, kind) && !prefs.keys[parser as KeyName]) return "key";
+  return parsingModelFor(prefs, parser, kind) ? null : "model";
 }
 
-async function parseDocx(file: File): Promise<string> {
-  const mammoth = await import("mammoth");
-  const arrayBuffer = await file.arrayBuffer();
-  const result = await mammoth.extractRawText({ arrayBuffer });
-  return result.value;
-}
-
-async function parsePlainText(file: File): Promise<string> {
-  return file.text();
-}
-
-export async function getExcelSheets(file: File): Promise<string[]> {
-  const ExcelJS = await import("exceljs");
-  const workbook = new ExcelJS.Workbook();
-  const arrayBuffer = await file.arrayBuffer();
-  await workbook.xlsx.load(arrayBuffer);
-  return workbook.worksheets.map((ws) => ws.name);
-}
-
-export async function getExcelColumns(
-  file: File,
-  sheetName?: string,
-): Promise<string[]> {
-  const ExcelJS = await import("exceljs");
-  const workbook = new ExcelJS.Workbook();
-  const arrayBuffer = await file.arrayBuffer();
-  await workbook.xlsx.load(arrayBuffer);
-
-  const sheet = sheetName
-    ? workbook.getWorksheet(sheetName)
-    : workbook.worksheets[0];
-
-  if (!sheet) return [];
-
-  const firstRow = sheet.getRow(1);
-  if (!firstRow) return [];
-
-  const columns: string[] = [];
-  firstRow.eachCell((cell) => {
-    const value = cell.value;
-    if (value && typeof value === "object") {
-      if ("result" in value) columns.push(String(value.result ?? ""));
-      else if ("richText" in value && Array.isArray(value.richText)) {
-        columns.push(
-          value.richText.map((rt: { text?: string }) => rt.text ?? "").join(""),
-        );
-      } else if ("text" in value) columns.push(String(value.text));
-      else columns.push(String(value));
-    } else {
-      columns.push(String(value ?? ""));
+async function readBuiltin(doc: DocFile, signal: AbortSignal): Promise<Parsed> {
+  const { file, kind } = doc;
+  switch (kind) {
+    case "text":
+      return { content: await readText(file) };
+    case "docx":
+      return { content: await readDocx(file) };
+    case "slides":
+      return { content: await readPptx(file) };
+    case "ebook":
+      return { content: await readEpub(file) };
+    case "web":
+      return { content: htmlToMarkdown(await readText(file), { addTitle: true }) };
+    case "spreadsheet": {
+      const { sheets, sheet, table } = await readTable(file, doc.sheet);
+      const columns = doc.columns?.filter((name) => table.headers.includes(name));
+      const kept = columns?.length ? columns : null;
+      return {
+        content: tableToText(table, kept),
+        sheets,
+        sheet,
+        headers: table.headers,
+        columns: kept,
+      };
     }
-  });
-
-  return columns.filter((c) => c.trim().length > 0);
-}
-
-export async function parseExcel(
-  file: File,
-  selectedColumns: string[],
-  sheetName?: string,
-): Promise<{ text: string; rows: string[] }> {
-  const ExcelJS = await import("exceljs");
-  const workbook = new ExcelJS.Workbook();
-  const arrayBuffer = await file.arrayBuffer();
-  await workbook.xlsx.load(arrayBuffer);
-
-  const sheet = sheetName
-    ? workbook.getWorksheet(sheetName)
-    : workbook.worksheets[0];
-
-  if (!sheet) throw new Error(`Sheet "${sheetName}" not found`);
-
-  const firstRow = sheet.getRow(1);
-  const colIndices: number[] = [];
-
-  const colMap = new Map<string, number>();
-  firstRow.eachCell((cell, colNumber) => {
-    let val = "";
-    const value = cell.value;
-    if (value && typeof value === "object") {
-      if ("result" in value) val = String(value.result ?? "");
-      else if ("richText" in value && Array.isArray(value.richText)) {
-        val = value.richText
-          .map((rt: { text?: string }) => rt.text ?? "")
-          .join("");
-      } else if ("text" in value) val = String(value.text);
-      else val = String(value);
-    } else {
-      val = String(value ?? "");
-    }
-    colMap.set(val, colNumber);
-  });
-
-  for (const colName of selectedColumns) {
-    const idx = colMap.get(colName);
-    if (idx !== undefined) {
-      colIndices.push(idx);
-    }
-  }
-
-  if (colIndices.length === 0)
-    throw new Error(`No columns found from selection`);
-
-  const rows: string[] = [];
-
-  sheet.eachRow((row, rowNumber) => {
-    if (rowNumber === 1) return;
-
-    for (const colIndex of colIndices) {
-      const cell = row.getCell(colIndex);
-      const value = cell.value;
-      let cellText = "";
-
-      if (value !== null && value !== undefined) {
-        if (typeof value === "object") {
-          if ("result" in value) cellText = String(value.result ?? "");
-          else if ("richText" in value && Array.isArray(value.richText)) {
-            cellText = value.richText
-              .map((rt: { text?: string }) => rt.text ?? "")
-              .join("");
-          } else if ("text" in value) cellText = String(value.text);
-          else cellText = String(value);
-        } else {
-          cellText = String(value);
-        }
-      }
-
-      if (cellText.trim().length > 0) {
-        rows.push(cellText);
-      }
-    }
-  });
-
-  const filteredRows = rows.filter((r) => r.trim().length > 0);
-  return { text: filteredRows.join("\n\n"), rows: filteredRows };
-}
-
-export interface ParseOptions {
-  pipeline: string;
-  file: File;
-  openrouterApiKey?: string;
-  openrouterModel?: string;
-  openrouterPrompt?: string;
-  openrouterPagesPerBatch?: number;
-  pdfEngine?: PdfEngine;
-  ollamaEndpoint?: string;
-  ollamaModel?: string;
-  ollamaPrompt?: string;
-  vllmEndpoint?: string;
-  vllmModel?: string;
-  vllmPrompt?: string;
-  doclingEndpoint?: string;
-  excelColumn?: string;
-  excelSelectedColumns?: string[];
-  excelSheet?: string;
-  onProgress?: ProgressCallback;
-  signal?: AbortSignal;
-  onPageStream?: PageStreamCallback;
-}
-
-export interface ParseResult {
-  content: string;
-  excelRows?: string[];
-}
-
-export async function parseDocument(opts: ParseOptions): Promise<ParseResult> {
-  const ext = opts.file.name.split(".").pop()?.toLowerCase() ?? "";
-
-  switch (opts.pipeline) {
-    case PIPELINE.SIMPLE_TEXT: {
-      let content: string;
-      if (ext === "pdf") content = await parsePdfText(opts.file);
-      else if (ext === "docx") content = await parseDocx(opts.file);
-      else content = await parsePlainText(opts.file);
-      return { content };
-    }
-
-    case PIPELINE.EXCEL_SPREADSHEET:
-    case PIPELINE.CSV_SPREADSHEET: {
-      const cols =
-        opts.excelSelectedColumns && opts.excelSelectedColumns.length > 0
-          ? opts.excelSelectedColumns
-          : opts.excelColumn
-            ? [opts.excelColumn]
-            : [];
-
-      if (cols.length === 0)
-        throw new Error("At least one column must be selected");
-
-      const { text, rows } = await parseExcel(opts.file, cols, opts.excelSheet);
-      return { content: text, excelRows: rows };
-    }
-
-    case PIPELINE.OPENROUTER_PDF: {
-      const { processPdfWithOpenRouter } = await import("./openrouter");
-      const content = await processPdfWithOpenRouter(
-        opts.openrouterApiKey!,
-        opts.openrouterModel!,
-        opts.file,
-        opts.openrouterPrompt!,
-        opts.pdfEngine ?? "native",
-        opts.onProgress,
-        opts.signal,
-        opts.openrouterPagesPerBatch,
-      );
-      return { content };
-    }
-
-    case PIPELINE.OPENROUTER_IMAGE: {
-      const { processImageWithOpenRouter } = await import("./openrouter");
-      const content = await processImageWithOpenRouter(
-        opts.openrouterApiKey!,
-        opts.openrouterModel!,
-        opts.file,
-        opts.openrouterPrompt!,
-        opts.signal,
-      );
-      return { content };
-    }
-
-    case PIPELINE.OPENROUTER_AUDIO: {
-      const { processAudioWithOpenRouter } = await import("./openrouter");
-      const content = await processAudioWithOpenRouter(
-        opts.openrouterApiKey!,
-        opts.openrouterModel!,
-        opts.file,
-        opts.openrouterPrompt!,
-        opts.signal,
-      );
-      return { content };
-    }
-
-    case PIPELINE.OPENROUTER_VIDEO: {
-      const { processVideoWithOpenRouter } = await import("./openrouter");
-      const content = await processVideoWithOpenRouter(
-        opts.openrouterApiKey!,
-        opts.openrouterModel!,
-        opts.file,
-        opts.openrouterPrompt!,
-        opts.signal,
-        opts.onProgress,
-      );
-      return { content };
-    }
-
-    case PIPELINE.OLLAMA_PDF: {
-      const { processPdfWithOllama } = await import("./ollama");
-      const content = await processPdfWithOllama(
-        opts.ollamaModel!,
-        opts.file,
-        opts.ollamaPrompt!,
-        opts.onProgress,
-        opts.signal,
-        opts.ollamaEndpoint,
-        opts.onPageStream,
-      );
-      return { content };
-    }
-
-    case PIPELINE.OLLAMA_IMAGE: {
-      const { processImageWithOllama } = await import("./ollama");
-      const content = await processImageWithOllama(
-        opts.ollamaModel!,
-        opts.file,
-        opts.ollamaPrompt!,
-        opts.ollamaEndpoint,
-        opts.signal,
-      );
-      return { content };
-    }
-
-    case PIPELINE.VLLM_PDF: {
-      const { processPdfWithVllm } = await import("./vllm");
-      const content = await processPdfWithVllm(
-        opts.vllmModel!,
-        opts.file,
-        opts.vllmPrompt!,
-        opts.onProgress,
-        opts.signal,
-        opts.vllmEndpoint,
-        opts.onPageStream,
-      );
-      return { content };
-    }
-
-    case PIPELINE.DOCLING_PDF: {
-      const { processPdfWithDocling } = await import("./docling");
-      const vllmBase = (opts.vllmEndpoint ?? "http://localhost:8000").replace(
-        /\/+$/,
-        "",
-      );
-      const content = await processPdfWithDocling(opts.file, {
-        endpoint: opts.doclingEndpoint ?? "http://localhost:8020",
-        vllmUrl: `${vllmBase}/v1/chat/completions`,
-        onProgress: opts.onProgress,
-        onPageStream: opts.onPageStream,
-        signal: opts.signal,
-      });
-      return { content };
-    }
-
-    case PIPELINE.VLLM_IMAGE: {
-      const { chatVllm } = await import("./vllm");
-
-      const reader = new FileReader();
-      const dataUrlPromise = new Promise<string>((resolve, reject) => {
-        reader.onload = () => resolve(reader.result as string);
-        reader.onerror = reject;
-        reader.readAsDataURL(opts.file);
-      });
-      const dataUrl = await dataUrlPromise;
-
-      const content = await chatVllm(
-        opts.vllmModel!,
-        [
-          {
-            role: "user",
-            content: [
-              { type: "text", text: opts.vllmPrompt! },
-              { type: "image_url", image_url: { url: dataUrl } },
-            ],
-          },
-        ],
-        opts.vllmEndpoint,
-        opts.signal,
-        {
-          max_tokens: 4096,
-          temperature: 0.2,
-        },
-      );
-      return { content };
-    }
-
-    case PIPELINE.VLLM_AUDIO: {
-      const { transcribeAudioVllm } = await import("./vllm");
-      const content = await transcribeAudioVllm(
-        opts.vllmModel!,
-        opts.file,
-        opts.vllmEndpoint,
-        opts.vllmPrompt,
-        opts.signal,
-      );
-      return { content };
-    }
-
-    case PIPELINE.VLLM_VIDEO: {
-      const { processVideoWithVllm } = await import("./vllm");
-      const content = await processVideoWithVllm(
-        opts.vllmModel!,
-        opts.file,
-        opts.vllmPrompt!,
-        opts.vllmEndpoint,
-        opts.signal,
-        opts.onProgress,
-      );
-      return { content };
-    }
-
+    case "pdf":
+      return readPdfText(file, signal);
     default:
-      throw new Error(`Unsupported pipeline: ${opts.pipeline}`);
+      throw new Error(`${KIND_LABELS[kind]} need an AI model to be read.`);
   }
+}
+
+function cloudRequest(
+  provider: CloudProvider | CustomId,
+  kind: MediaKind,
+  prefs: Preferences,
+  signal: AbortSignal,
+): CloudRequest {
+  return {
+    provider,
+    label: providerLabel(prefs, provider),
+    url: endpointOf(prefs, provider, null),
+    apiKey: apiKeyOf(prefs, provider),
+    model: parsingModelFor(prefs, provider, kind),
+    prompt: promptToSend(prefs, provider, kind),
+    signal,
+  };
+}
+
+async function readPdf(
+  doc: DocFile,
+  prefs: Preferences,
+  opts: PartsOptions,
+): Promise<PdfPart[]> {
+  const { file, parser } = doc;
+  const prompt = promptFor(prefs, "pdf");
+  const { signal } = opts;
+
+  const readWithCloud = async (provider: CloudProvider | CustomId) => {
+    const { readPdfWithCloud } = await import("./cloud");
+    const request = cloudRequest(provider, "pdf", prefs, signal);
+    return readPdfWithCloud(file, request, prefs.pagesPerRequest, opts);
+  };
+
+  switch (parser) {
+    case "openrouter": {
+      const { readPdfWithOpenRouter } = await import("./openrouter");
+      const model = parsingModelFor(prefs, parser, "pdf");
+      const request = { apiKey: prefs.keys.openrouter, model, prompt, signal };
+      return readPdfWithOpenRouter(
+        file,
+        request,
+        prefs.pdfEngine,
+        prefs.pagesPerRequest,
+        opts,
+      );
+    }
+    case "ollama": {
+      const { readPdfWithOllama } = await import("./ollama");
+      const model = parsingModelFor(prefs, parser, "pdf");
+      return readPdfWithOllama(
+        file,
+        { endpoint: prefs.servers.ollama, model, prompt, signal },
+        opts,
+      );
+    }
+    case "vllm": {
+      const { readPdfWithVllm } = await import("./vllm");
+      const model = parsingModelFor(prefs, parser, "pdf");
+      return readPdfWithVllm(
+        file,
+        { endpoint: prefs.servers.vllm, model, prompt, signal },
+        opts,
+      );
+    }
+    case "gemini":
+    case "openai":
+    case "anthropic":
+    case "mistral":
+    case "huggingface":
+    case "fireworks":
+      return readWithCloud(parser);
+    case "docling": {
+      const { readPdfWithDocling } = await import("./docling");
+      return readPdfWithDocling(file, prefs.servers.docling, signal, opts.onUpdate);
+    }
+    default:
+      if (isCustom(parser)) return readWithCloud(parser);
+      throw new Error(`${providerLabel(prefs, parser)} cannot read this file.`);
+  }
+}
+
+async function readMedia(
+  doc: DocFile,
+  kind: Exclude<MediaKind, "pdf">,
+  prefs: Preferences,
+  signal: AbortSignal,
+): Promise<string> {
+  const { parser } = doc;
+  if (!isModelParser(parser)) {
+    throw new Error(`${providerLabel(prefs, parser)} cannot read this file.`);
+  }
+  const file = await withoutHeic(doc.file);
+  const model = parsingModelFor(prefs, parser, kind);
+  const prompt = promptToSend(prefs, parser, kind);
+
+  if (parser === "openrouter") {
+    const client = await import("./openrouter");
+    const request = { apiKey: prefs.keys.openrouter, model, prompt, signal };
+    if (kind === "image") return client.readImageWithOpenRouter(file, request);
+    if (kind === "audio") return client.readAudioWithOpenRouter(file, request);
+    return client.readVideoWithOpenRouter(file, request);
+  }
+
+  if (parser === "ollama") {
+    const { readImageWithOllama } = await import("./ollama");
+    return readImageWithOllama(file, {
+      endpoint: prefs.servers.ollama,
+      model,
+      prompt,
+      signal,
+    });
+  }
+
+  if (parser !== "vllm") {
+    const { readMediaWithCloud } = await import("./cloud");
+    return readMediaWithCloud(file, kind, cloudRequest(parser, kind, prefs, signal));
+  }
+
+  const client = await import("./vllm");
+  const endpoint = prefs.servers[parserServer("vllm", kind) ?? "vllm"];
+  const request = { endpoint, model, prompt, signal };
+  if (kind === "image") return client.readImageWithVllm(file, request);
+  if (kind === "video") return client.readVideoWithVllm(file, request);
+  return client.readAudioWithVllm(file, request);
+}
+
+/** Reads a file with its chosen parser. `opts.previous` retries only failed PDF pages. */
+export async function parseFile(
+  doc: DocFile,
+  prefs: Preferences,
+  opts: PartsOptions,
+): Promise<Parsed> {
+  if (doc.parser === "builtin") return readBuiltin(doc, opts.signal);
+  if (doc.kind === "pdf") {
+    const parts = await readPdf(doc, prefs, opts);
+    return { content: partsToText(parts), parts, pageCount: parts.at(-1)?.to ?? 0 };
+  }
+  if (!isMediaKind(doc.kind)) throw new Error("This file has no AI parser.");
+  return { content: await readMedia(doc, doc.kind, prefs, opts.signal) };
 }

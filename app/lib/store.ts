@@ -1,1345 +1,301 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import type {
-  ChunkingParams,
-  EmbeddingProvider,
-  PdfEngine,
-  ParsedFileResult,
-  PineconeFieldMapping,
-  MongodbFieldMapping,
-  ExtPipelineConfig,
-  ChromaMode,
-  FaissDbMode,
-  FaissMetric,
-  VectorDbProvider,
-} from "./types";
 import {
-  DEFAULT_CHUNK_SIZE,
-  DEFAULT_CHUNK_OVERLAP,
-  DEFAULT_SEPARATORS,
-  DEFAULT_OLLAMA_ENDPOINT,
-  DEFAULT_EMBEDDING_DIMENSIONS,
-  DEFAULT_VLLM_ENDPOINT,
-  DEFAULT_VLLM_EMBEDDING_ENDPOINT,
-  DEFAULT_DOCLING_ENDPOINT,
-  DEFAULT_CHROMA_ENDPOINT,
-  DEFAULT_FAISS_ENDPOINT,
+  DEFAULT_CHROMA_DATABASE,
+  DEFAULT_CHROMA_TENANT,
+  DEFAULT_CHUNKING,
+  DEFAULT_CUSTOM_SERVICES,
+  DEFAULT_EMBEDDING_MODELS,
+  DEFAULT_KEYS,
+  DEFAULT_PAGES_PER_REQUEST,
+  DEFAULT_PARSING_MODELS,
+  DEFAULT_PROMPTS,
+  DEFAULT_SERVERS,
 } from "./constants";
+import { isSpeechModel, PROVIDER_LABELS, takesPrompt } from "./files";
+import { migrateV1, migrateV2 } from "./store-migration";
+import type {
+  ChromaSettings,
+  Chunk,
+  ChunkingParams,
+  CustomService,
+  DocFile,
+  EmbeddingProvider,
+  FaissSettings,
+  KeyName,
+  MediaKind,
+  ModelParserId,
+  MongodbSettings,
+  ParserId,
+  PdfEngine,
+  PineconeSettings,
+  ProviderGroupId,
+  ServerName,
+  VectorDb,
+} from "./types";
 
-function fnv1a32(input: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
+export interface EmbeddingSettings {
+  provider: EmbeddingProvider;
+  models: Record<EmbeddingProvider, string>;
+  /** Null uses the model's own size. */
+  dimensions: number | null;
 }
 
-function hashChunks(chunks: string[]): string {
-  return fnv1a32(`${chunks.length}\n${chunks.join("\u241E")}`);
-}
+/** Choices that are remembered between visits. */
+export interface Preferences {
+  keys: Record<KeyName, string>;
+  rememberKeys: boolean;
+  servers: Record<ServerName, string>;
+  customServices: CustomService[];
 
-export interface AppState {
-  files: File[];
-  pipeline: string;
-  pipelinesByExt: Record<string, string>;
-  configByExt: Record<string, ExtPipelineConfig>;
-  configByFile: Record<string, ExtPipelineConfig>;
-
-  openrouterApiKey: string;
-  openrouterModel: string;
-  openrouterPrompt: string;
-  openrouterPagesPerBatch: number;
+  /** Parser given to new files of each kind. */
+  parserByKind: Partial<Record<MediaKind, ParserId>>;
+  /** Model per parser and kind, keyed as "openrouter:pdf". */
+  parsingModels: Record<string, string>;
+  /** Prompts the user has changed. */
+  prompts: Partial<Record<MediaKind, string>>;
   pdfEngine: PdfEngine;
-  excelSheet: string;
-  excelSheets: string[];
-  excelColumn: string;
-  excelSelectedColumns: string[];
-  excelColumns: string[];
+  pagesPerRequest: number;
 
-  ollamaEndpoint: string;
-  ollamaModel: string;
-  ollamaPrompt: string;
+  chunking: ChunkingParams;
+  embedding: EmbeddingSettings;
 
-  vllmEndpoint: string;
-  vllmAdditionalEndpoints: string[];
-  vllmModel: string;
-  vllmPrompt: string;
+  database: VectorDb;
+  pinecone: PineconeSettings;
+  chroma: ChromaSettings;
+  mongodb: MongodbSettings;
+  faiss: FaissSettings;
 
-  doclingEndpoint: string;
-
-  parsedContent: string | null;
-  parsedFilename: string;
-  parsedDocType: string;
-  parsedExcelRows: string[] | null;
-
-  isParsing: boolean;
-  parseProgress: number;
-  parseProgressMsg: string;
-  parseError: string | null;
-
-  parsedResults: ParsedFileResult[];
-  currentProcessingFile: string;
-  parseCache: Record<string, ParsedFileResult>;
-
-  chunkingParams: ChunkingParams;
-
-  editedChunks: string[];
-  chunkSourceFiles: string[];
-  isChunking: boolean;
-  chunksHash: string;
-
-  embeddingProvider: EmbeddingProvider;
-  voyageApiKey: string;
-  voyageModel: string;
-  cohereApiKey: string;
-  cohereModel: string;
-  openrouterEmbeddingModel: string;
-  embeddingDimensions: number;
-  ollamaEmbeddingModel: string;
-  ollamaEmbeddingEndpoint: string;
-  vllmEmbeddingModel: string;
-  vllmEmbeddingEndpoint: string;
-  embeddingsData: number[][] | null;
-  embeddingsForChunksHash: string | null;
-  embeddingChunkCache: Record<string, number[]>;
-  embeddingsMeta: {
-    provider: EmbeddingProvider;
-    modelKey: string;
-    dimensions: number;
-    endpoint?: string;
-  } | null;
-  isEmbedding: boolean;
-  embeddingProgress: number;
-  embeddingProgressMsg: string;
-  embeddingError: string | null;
-
-  pineconeApiKey: string;
-  pineconeEnvKey: string;
-  pineconeIndexName: string;
-  pineconeIndexes: string[];
-  pineconeNamespace: string;
-  pineconeNamespaces: string[];
-  pineconeFieldMapping: PineconeFieldMapping;
-  isUploadingPinecone: boolean;
-  pineconeError: string | null;
-  pineconeSuccess: string | null;
-
-  chromaMode: ChromaMode;
-  chromaLocalUrl: string;
-  chromaApiKey: string;
-  chromaTenant: string;
-  chromaDatabase: string;
-  chromaDatabases: string[];
-  chromaCollectionName: string;
-  chromaCollections: string[];
-  isUploadingChroma: boolean;
-  chromaError: string | null;
-  chromaSuccess: string | null;
-
-  faissApiBase: string;
-  faissIndexesDir: string;
-  faissNewDbName: string;
-  faissDbPath: string;
-  faissDbMode: FaissDbMode;
-  faissDimension: number;
-  faissMetric: FaissMetric;
-  isUploadingFaiss: boolean;
-  faissError: string | null;
-  faissSuccess: string | null;
-  selectedVectorDb: VectorDbProvider;
-
-  mongodbUri: string;
-  mongodbDatabases: string[];
-  mongodbCollections: string[];
-  mongodbIndexes: import("./types").MongodbIndex[];
-  mongodbFieldMapping: MongodbFieldMapping;
-  isUploadingMongodb: boolean;
-  mongodbError: string | null;
-  mongodbSuccess: string | null;
-
-  allChunksCollapsed: boolean;
-
-  sidebarCollapsed: boolean;
-  sidebarWidth: number;
-  scrollActiveStep: number | null;
-
-  envKeys: {
-    openrouter: string;
-    voyage: string;
-    cohere: string;
-    pinecone: string;
-    mongodb: string;
-  };
-  lastPipelineByExt: Record<string, string>;
-  lastConfigByExt: Record<string, ExtPipelineConfig>;
-  lastEmbeddingProvider: EmbeddingProvider;
-}
-
-export interface AppActions {
-  setFiles: (files: File[]) => void;
-  addFiles: (files: File[]) => void;
-  removeFile: (index: number) => void;
-  setPipeline: (pipeline: string) => void;
-  setPipelineForExt: (ext: string, pipeline: string) => void;
-  setConfigForExt: (ext: string, config: Partial<ExtPipelineConfig>) => void;
-  setConfigForFile: (
-    filename: string,
-    config: Partial<ExtPipelineConfig>,
-  ) => void;
-
-  setOpenrouterApiKey: (key: string) => void;
-  setOpenrouterModel: (model: string) => void;
-  setOpenrouterPrompt: (prompt: string) => void;
-  setOpenrouterPagesPerBatch: (n: number) => void;
-  setPdfEngine: (engine: PdfEngine) => void;
-  setExcelSheet: (sheet: string) => void;
-  setExcelSheets: (sheets: string[]) => void;
-  setExcelColumn: (col: string) => void;
-  setExcelSelectedColumns: (cols: string[]) => void;
-  setExcelColumns: (cols: string[]) => void;
-
-  setOllamaEndpoint: (ep: string) => void;
-  setOllamaModel: (model: string) => void;
-  setOllamaPrompt: (prompt: string) => void;
-
-  setVllmEndpoint: (ep: string) => void;
-  setVllmAdditionalEndpoints: (eps: string[]) => void;
-  setVllmModel: (model: string) => void;
-  setVllmPrompt: (prompt: string) => void;
-
-  setDoclingEndpoint: (ep: string) => void;
-
-  setParsedContent: (content: string | null) => void;
-  setParsedFilename: (name: string) => void;
-  setParsedDocType: (docType: string) => void;
-  setParsedExcelRows: (rows: string[] | null) => void;
-  setIsParsing: (v: boolean) => void;
-  setParseProgress: (pct: number, msg?: string) => void;
-  setParseError: (err: string | null) => void;
-  setParsedResults: (results: ParsedFileResult[]) => void;
-  setCurrentProcessingFile: (name: string) => void;
-  setParseCache: (cache: Record<string, ParsedFileResult>) => void;
-
-  setChunkingParams: (params: Partial<ChunkingParams>) => void;
-
-  setEditedChunks: (chunks: string[]) => void;
-  updateChunk: (index: number, text: string) => void;
-  deleteChunk: (index: number) => void;
-  setIsChunking: (v: boolean) => void;
-  setChunkSourceFiles: (files: string[]) => void;
-
-  setEmbeddingProvider: (provider: EmbeddingProvider) => void;
-  setVoyageApiKey: (key: string) => void;
-  setVoyageModel: (model: string) => void;
-  setCohereApiKey: (key: string) => void;
-  setCohereModel: (model: string) => void;
-  setOpenrouterEmbeddingModel: (model: string) => void;
-  setEmbeddingDimensions: (dims: number) => void;
-  setOllamaEmbeddingModel: (model: string) => void;
-  setOllamaEmbeddingEndpoint: (ep: string) => void;
-  setVllmEmbeddingModel: (model: string) => void;
-  setVllmEmbeddingEndpoint: (ep: string) => void;
-  setEmbeddingsData: (data: number[][] | null) => void;
-  setEmbeddingsForChunksHash: (h: string | null) => void;
-  setEmbeddingChunkCache: (cache: Record<string, number[]>) => void;
-  setEmbeddingsMeta: (meta: AppState["embeddingsMeta"]) => void;
-  setIsEmbedding: (v: boolean) => void;
-  setEmbeddingProgress: (pct: number, msg?: string) => void;
-  setEmbeddingError: (err: string | null) => void;
-
-  setPineconeApiKey: (key: string) => void;
-  setPineconeEnvKey: (key: string) => void;
-  setPineconeIndexName: (name: string) => void;
-  setPineconeIndexes: (indexes: string[]) => void;
-  setPineconeNamespace: (ns: string) => void;
-  setPineconeNamespaces: (namespaces: string[]) => void;
-  setPineconeFieldMapping: (mapping: Partial<PineconeFieldMapping>) => void;
-  setIsUploadingPinecone: (v: boolean) => void;
-  setPineconeError: (err: string | null) => void;
-  setPineconeSuccess: (msg: string | null) => void;
-
-  setChromaMode: (mode: ChromaMode) => void;
-  setChromaLocalUrl: (url: string) => void;
-  setChromaApiKey: (key: string) => void;
-  setChromaTenant: (tenant: string) => void;
-  setChromaDatabase: (db: string) => void;
-  setChromaDatabases: (databases: string[]) => void;
-  setChromaCollectionName: (name: string) => void;
-  setChromaCollections: (collections: string[]) => void;
-  setIsUploadingChroma: (v: boolean) => void;
-  setChromaError: (err: string | null) => void;
-  setChromaSuccess: (msg: string | null) => void;
-
-  setFaissApiBase: (url: string) => void;
-  setFaissIndexesDir: (dir: string) => void;
-  setFaissNewDbName: (name: string) => void;
-  setFaissDbPath: (path: string) => void;
-  setFaissDbMode: (mode: FaissDbMode) => void;
-  setFaissDimension: (dimension: number) => void;
-  setFaissMetric: (metric: FaissMetric) => void;
-  setIsUploadingFaiss: (v: boolean) => void;
-  setFaissError: (err: string | null) => void;
-  setFaissSuccess: (msg: string | null) => void;
-  setSelectedVectorDb: (provider: VectorDbProvider) => void;
-
-  setMongodbUri: (uri: string) => void;
-  setMongodbDatabases: (dbs: string[]) => void;
-  setMongodbCollections: (colls: string[]) => void;
-  setMongodbIndexes: (idxs: import("./types").MongodbIndex[]) => void;
-  setMongodbFieldMapping: (mapping: Partial<MongodbFieldMapping>) => void;
-  setIsUploadingMongodb: (v: boolean) => void;
-  setMongodbError: (err: string | null) => void;
-  setMongodbSuccess: (msg: string | null) => void;
-
-  setSidebarCollapsed: (v: boolean) => void;
-  setSidebarWidth: (w: number) => void;
-  setScrollActiveStep: (step: number | null) => void;
-
-  setAllChunksCollapsed: (v: boolean) => void;
-
-  setEnvKeys: (keys: Partial<AppState["envKeys"]>) => void;
-
-  resetDownstream: (fromStep: number) => void;
-
-  resetAll: () => void;
-
-  resetChunkingDefaults: () => void;
-
-  _saveLastPipeline: (ext: string, pipeline: string) => void;
-  _saveLastConfig: (ext: string, config: ExtPipelineConfig) => void;
-}
-
-export function defaultExtConfig(): ExtPipelineConfig {
-  return {
-    openrouterModel: "google/gemini-3-flash-preview",
-    openrouterPrompt: "",
-    openrouterPagesPerBatch: 0,
-    pdfEngine: "native",
-    ollamaEndpoint: DEFAULT_OLLAMA_ENDPOINT,
-    ollamaModel: "",
-    ollamaPrompt: "",
-    vllmEndpoint: DEFAULT_VLLM_ENDPOINT,
-    vllmModel: "",
-    vllmPrompt: "",
-    doclingEndpoint: DEFAULT_DOCLING_ENDPOINT,
-    // Docling (granite-docling via vLLM)
-    excelSheet: "",
-    excelSheets: [],
-    excelColumn: "",
-    excelSelectedColumns: [],
-    excelColumns: [],
+  sidebar: {
+    collapsed: boolean;
+    width: number;
+    openGroups: ProviderGroupId[];
   };
 }
 
-export const useAppStore = create<AppState & AppActions>()(
-  persist(
-    (set, get) => ({
-      files: [],
-      pipeline: "",
-      pipelinesByExt: {},
-      configByExt: {},
-      configByFile: {},
-      openrouterApiKey: "",
-      openrouterModel: "google/gemini-3-flash-preview",
-      openrouterPrompt: "",
-      openrouterPagesPerBatch: 0,
-      pdfEngine: "native",
-      excelSheet: "",
-      excelSheets: [],
-      excelColumn: "",
-      excelSelectedColumns: [],
-      excelColumns: [],
+/** The current work. It is lost on reload. */
+export interface Session {
+  files: DocFile[];
+  chunks: Chunk[];
+  /**
+   * Vectors by embedding setup, then by chunk text. A chunk whose text changed
+   * has no vector here, so an old vector can never be paired with new text.
+   */
+  vectors: Record<string, Map<string, number[]>>;
+  embedJob: { running: boolean; done: number; total: number; error: string | null };
+  /** The chunks of the last upload. It no longer matches `chunks` after a change. */
+  uploaded: Chunk[] | null;
+  settingsOpen: boolean;
+  /** The provider to show when Settings opens, such as "key:openai". */
+  settingsField: string | null;
+}
 
-      ollamaEndpoint: DEFAULT_OLLAMA_ENDPOINT,
-      ollamaModel: "",
-      ollamaPrompt: "",
+export type AppState = Preferences & Session;
 
-      vllmEndpoint: DEFAULT_VLLM_ENDPOINT,
-      vllmAdditionalEndpoints: [],
-      vllmModel: "",
-      vllmPrompt: "",
+const defaultPreferences: Preferences = {
+  keys: DEFAULT_KEYS,
+  rememberKeys: false,
+  servers: DEFAULT_SERVERS,
+  customServices: DEFAULT_CUSTOM_SERVICES,
+  parserByKind: {},
+  parsingModels: {},
+  prompts: {},
+  pdfEngine: "auto",
+  pagesPerRequest: DEFAULT_PAGES_PER_REQUEST,
+  chunking: DEFAULT_CHUNKING,
+  embedding: {
+    provider: "openrouter",
+    models: DEFAULT_EMBEDDING_MODELS,
+    dimensions: null,
+  },
+  database: "pinecone",
+  pinecone: {
+    region: "aws/us-east-1",
+    metric: "cosine",
+    index: "",
+    namespace: "",
+    idPrefix: "",
+    textField: "text",
+    filenameField: "filename",
+  },
+  chroma: {
+    mode: "local",
+    tenant: DEFAULT_CHROMA_TENANT,
+    database: DEFAULT_CHROMA_DATABASE,
+    collection: "",
+  },
+  mongodb: {
+    database: "chunkcanvas",
+    collection: "chunks",
+    indexName: "vector_index",
+    vectorField: "embedding",
+    textField: "text",
+    metadataField: "metadata",
+    similarity: "cosine",
+  },
+  faiss: { directory: "/app/data", path: "", metric: "cosine" },
+  sidebar: { collapsed: false, width: 272, openGroups: [] },
+};
 
-      doclingEndpoint: DEFAULT_DOCLING_ENDPOINT,
+const emptySession: Session = {
+  files: [],
+  chunks: [],
+  vectors: {},
+  embedJob: { running: false, done: 0, total: 0, error: null },
+  uploaded: null,
+  settingsOpen: false,
+  settingsField: null,
+};
 
-      parsedContent: null,
-      parsedFilename: "",
-      parsedDocType: "",
-      parsedExcelRows: null,
-      isParsing: false,
-      parseProgress: 0,
-      parseProgressMsg: "",
-      parseError: null,
-      parsedResults: [],
-      currentProcessingFile: "",
-      parseCache: {},
-      chunkingParams: {
-        chunkingType: "recursive",
-        separators: DEFAULT_SEPARATORS,
-        chunkSize: DEFAULT_CHUNK_SIZE,
-        chunkOverlap: DEFAULT_CHUNK_OVERLAP,
-      },
-      editedChunks: [],
-      chunkSourceFiles: [],
-      isChunking: false,
-      chunksHash: hashChunks([]),
-      embeddingProvider: "openrouter",
-      voyageApiKey: "",
-      voyageModel: "voyage-4",
-      cohereApiKey: "",
-      cohereModel: "embed-english-v3.0",
-      openrouterEmbeddingModel: "qwen/qwen3-embedding-8b",
-      embeddingDimensions: DEFAULT_EMBEDDING_DIMENSIONS,
-      ollamaEmbeddingModel: "",
-      ollamaEmbeddingEndpoint: DEFAULT_OLLAMA_ENDPOINT,
-      vllmEmbeddingModel: "jinaai/jina-embeddings-v3",
-      vllmEmbeddingEndpoint: DEFAULT_VLLM_EMBEDDING_ENDPOINT,
-      embeddingsData: null,
-      embeddingsForChunksHash: null,
-      embeddingChunkCache: {},
-      embeddingsMeta: null,
-      isEmbedding: false,
-      embeddingProgress: 0,
-      embeddingProgressMsg: "",
-      embeddingError: null,
-      pineconeApiKey: "",
-      pineconeEnvKey: "aws-us-east-1",
-      pineconeIndexName: "",
-      pineconeIndexes: [],
-      pineconeNamespace: "",
-      pineconeNamespaces: [],
-      pineconeFieldMapping: {
-        idPrefix: "",
-        textField: "text",
-        filenameField: "filename",
-      },
-      isUploadingPinecone: false,
-      pineconeError: null,
-      pineconeSuccess: null,
-      chromaMode: "local",
-      chromaLocalUrl: DEFAULT_CHROMA_ENDPOINT,
-      chromaApiKey: "",
-      chromaTenant: "",
-      chromaDatabase: "default_database",
-      chromaDatabases: [],
-      chromaCollectionName: "",
-      chromaCollections: [],
-      isUploadingChroma: false,
-      chromaError: null,
-      chromaSuccess: null,
-      faissApiBase: DEFAULT_FAISS_ENDPOINT,
-      faissIndexesDir: "/app/data",
-      faissNewDbName: "index",
-      faissDbPath: "/app/data/index.faiss",
-      faissDbMode: "existing",
-      faissDimension: DEFAULT_EMBEDDING_DIMENSIONS,
-      faissMetric: "cosine",
-      isUploadingFaiss: false,
-      faissError: null,
-      faissSuccess: null,
-      selectedVectorDb: "pinecone",
-      mongodbUri: "",
-      mongodbDatabases: [],
-      mongodbCollections: [],
-      mongodbIndexes: [],
-      mongodbFieldMapping: {
-        database: "chunkcanvas",
-        collection: "chunks",
-        indexName: "vector_index",
-        vectorField: "embedding",
-        textField: "text",
-        metadataField: "metadata",
-        dimensions: DEFAULT_EMBEDDING_DIMENSIONS,
-        similarity: "cosine",
-      },
-      isUploadingMongodb: false,
-      mongodbError: null,
-      mongodbSuccess: null,
-      allChunksCollapsed: true,
-      sidebarCollapsed: false,
-      sidebarWidth: 288,
-      scrollActiveStep: null,
-      envKeys: {
-        openrouter: "",
-        voyage: "",
-        cohere: "",
-        pinecone: "",
-        mongodb: "",
-      },
+/** Keeps only the values that differ from the defaults, so new defaults still apply. */
+function changed<T extends string>(
+  values: Record<T, string>,
+  defaults: Record<T, string>,
+): Partial<Record<T, string>> {
+  return Object.fromEntries(
+    Object.entries(values).filter(([name, value]) => value !== defaults[name as T]),
+  ) as Partial<Record<T, string>>;
+}
 
-      lastPipelineByExt: {},
-      lastConfigByExt: {},
-      lastEmbeddingProvider: "openrouter",
+type Saved = Partial<{ [K in keyof Preferences]: Partial<Preferences[K]> }>;
 
-      setFiles: (files) => {
-        const state = get();
-        const newPipelinesByExt: Record<string, string> = {};
-        const newConfigByExt: Record<string, ExtPipelineConfig> = {};
-        for (const f of files) {
-          const ext = f.name.split(".").pop()?.toLowerCase() ?? "";
-          if (!ext) continue;
-          if (state.lastPipelineByExt[ext]) {
-            newPipelinesByExt[ext] = state.lastPipelineByExt[ext];
-          }
-          if (state.lastConfigByExt[ext]) {
-            newConfigByExt[ext] = { ...state.lastConfigByExt[ext] };
-          }
-        }
-        const vals = Object.values(newPipelinesByExt).filter(Boolean);
-        if (files.length === 0) {
-          set({
-            files: [],
-            pipeline: "",
-            pipelinesByExt: {},
-            configByExt: {},
-            configByFile: {},
-          });
-          set({
-            parsedContent: null,
-            parsedFilename: "",
-            parsedDocType: "",
-            parsedExcelRows: null,
-            parseError: null,
-            parseProgress: 0,
-            parseProgressMsg: "",
-            parsedResults: [],
-            currentProcessingFile: "",
-            parseCache: {},
-            editedChunks: [],
-            chunkSourceFiles: [],
-            isChunking: false,
-            chunksHash: hashChunks([]),
-            embeddingsData: null,
-            embeddingsForChunksHash: null,
-            embeddingError: null,
-            embeddingProgress: 0,
-            embeddingProgressMsg: "",
-            embeddingChunkCache: {},
-            pineconeSuccess: null,
-            pineconeError: null,
-            chromaSuccess: null,
-            chromaError: null,
-            faissSuccess: null,
-            faissError: null,
-            mongodbSuccess: null,
-            mongodbError: null,
-          });
-          return;
-        }
-
-        set({
-          files,
-          pipeline: vals[0] || "",
-          pipelinesByExt: newPipelinesByExt,
-          configByExt: newConfigByExt,
-        });
-      },
-      addFiles: (newFiles) => {
-        const state = get();
-        const nextFiles = [...state.files, ...newFiles];
-
-        const nextPipelinesByExt = { ...state.pipelinesByExt };
-        const nextConfigByExt = { ...state.configByExt };
-        for (const f of newFiles) {
-          const ext = f.name.split(".").pop()?.toLowerCase() ?? "";
-          if (!ext) continue;
-          if (!nextPipelinesByExt[ext] && state.lastPipelineByExt[ext]) {
-            nextPipelinesByExt[ext] = state.lastPipelineByExt[ext];
-          }
-          if (!nextConfigByExt[ext] && state.lastConfigByExt[ext]) {
-            nextConfigByExt[ext] = { ...state.lastConfigByExt[ext] };
-          }
-        }
-        const vals = Object.values(nextPipelinesByExt).filter(Boolean);
-        set({
-          files: nextFiles,
-          pipelinesByExt: nextPipelinesByExt,
-          configByExt: nextConfigByExt,
-          pipeline: vals[0] || state.pipeline || "",
-        });
-      },
-      removeFile: (index) => {
-        const s = get();
-        const next = s.files.filter((_, i) => i !== index);
-        const removed = s.files[index];
-
-        // If no files remain, perform a full transient reset
-        if (next.length === 0) {
-          set({
-            files: [],
-            pipeline: "",
-            pipelinesByExt: {},
-            configByExt: {},
-            parsedContent: null,
-            parsedFilename: "",
-            parsedDocType: "",
-            parsedExcelRows: null,
-            parseError: null,
-            parseProgress: 0,
-            parseProgressMsg: "",
-            parsedResults: [],
-            currentProcessingFile: "",
-            parseCache: {},
-            editedChunks: [],
-            chunkSourceFiles: [],
-            isChunking: false,
-            chunksHash: hashChunks([]),
-            embeddingsData: null,
-            embeddingsForChunksHash: null,
-            embeddingError: null,
-            embeddingChunkCache: {},
-            pineconeSuccess: null,
-            pineconeError: null,
-            chromaSuccess: null,
-            chromaError: null,
-            faissSuccess: null,
-            faissError: null,
-            mongodbSuccess: null,
-            mongodbError: null,
-          });
-          return;
-        }
-
-        const remainingExts = new Set(
-          next.map((f) => f.name.split(".").pop()?.toLowerCase() ?? ""),
-        );
-        const nextPipelines = { ...s.pipelinesByExt };
-        const nextConfig = { ...s.configByExt };
-        for (const ext of Object.keys(nextPipelines)) {
-          if (!remainingExts.has(ext)) {
-            delete nextPipelines[ext];
-            delete nextConfig[ext];
-          }
-        }
-        const vals = Object.values(nextPipelines).filter(Boolean);
-
-        const removedName = removed?.name;
-        const nextConfigByFile = { ...s.configByFile };
-        if (removedName) {
-          delete nextConfigByFile[removedName];
-        }
-
-        const nextParsedResults = removedName
-          ? s.parsedResults.filter((r) => r.filename !== removedName)
-          : s.parsedResults;
-
-        const nextParseCache: Record<string, ParsedFileResult> = {};
-        for (const [k, v] of Object.entries(s.parseCache)) {
-          if (removedName && v.filename === removedName) continue;
-          nextParseCache[k] = v;
-        }
-
-        let nextEditedChunks = s.editedChunks;
-        let nextChunkSources = s.chunkSourceFiles;
-        let nextEmbeddingsData = s.embeddingsData;
-        let nextEmbeddingsHash = null;
-
-        if (
-          removedName &&
-          s.chunkSourceFiles.length === s.editedChunks.length
-        ) {
-          const keepIdx: number[] = [];
-          for (let i = 0; i < s.chunkSourceFiles.length; i++) {
-            if (s.chunkSourceFiles[i] !== removedName) keepIdx.push(i);
-          }
-          nextEditedChunks = keepIdx.map((i) => s.editedChunks[i]);
-          nextChunkSources = keepIdx.map((i) => s.chunkSourceFiles[i]);
-
-          if (
-            s.embeddingsData &&
-            s.embeddingsData.length === s.editedChunks.length
-          ) {
-            nextEmbeddingsData = keepIdx.map((i) => s.embeddingsData![i]);
-            if (nextEmbeddingsData.length === 0) {
-              nextEmbeddingsData = null;
-              nextEmbeddingsHash = null;
-            } else {
-              nextEmbeddingsHash = hashChunks(nextEditedChunks);
-            }
-          }
-        } else if (removedName) {
-          nextEmbeddingsData = null;
-          nextEmbeddingsHash = null;
-        }
-
-        const nextChunksHash = hashChunks(nextEditedChunks);
-
-        const combinedContent =
-          nextParsedResults.length === 0
-            ? null
-            : nextParsedResults
-                .map((r) =>
-                  nextParsedResults.length > 1
-                    ? `\n═══ ${r.filename} ═══\n${r.content}`
-                    : r.content,
-                )
-                .join("\n\n");
-
-        const nextParsedFilename =
-          nextParsedResults.length === 0
-            ? ""
-            : nextParsedResults.length === 1
-              ? nextParsedResults[0].filename
-              : `${nextParsedResults.length} files`;
-        const uniquePipelines = [
-          ...new Set(nextParsedResults.map((r) => r.pipeline)),
-        ];
-        const nextParsedDocType =
-          nextParsedResults.length === 0
-            ? ""
-            : uniquePipelines.length === 1
-              ? uniquePipelines[0]
-              : "Mixed pipelines";
-        const allExcelRows = nextParsedResults
-          .filter((r) => r.excelRows)
-          .flatMap((r) => r.excelRows ?? []);
-
-        set({
-          files: next,
-          pipelinesByExt: nextPipelines,
-          pipeline: vals[0] || "",
-          configByExt: nextConfig,
-          configByFile: nextConfigByFile,
-          parsedResults: nextParsedResults,
-          parsedContent: combinedContent,
-          parsedFilename: nextParsedFilename,
-          parsedDocType: nextParsedDocType,
-          parsedExcelRows: allExcelRows.length > 0 ? allExcelRows : null,
-          parseCache: nextParseCache,
-          editedChunks: nextEditedChunks,
-          chunkSourceFiles: nextChunkSources,
-          chunksHash: nextChunksHash,
-          embeddingsData: nextEmbeddingsData,
-          embeddingsForChunksHash: nextEmbeddingsHash,
-          pineconeSuccess: null,
-          chromaSuccess: null,
-          faissSuccess: null,
-          mongodbSuccess: null,
-        });
-      },
-      setPipeline: (pipeline) => {
-        set({ pipeline });
-      },
-      setPipelineForExt: (ext, p) => {
-        set((s) => {
-          const next = { ...s.pipelinesByExt, [ext]: p };
-          const vals = Object.values(next).filter(Boolean);
-          const nextConfig = { ...s.configByExt };
-          // Seed from last-used config if available, otherwise use defaults
-          if (!nextConfig[ext]) {
-            nextConfig[ext] = s.lastConfigByExt[ext]
-              ? { ...s.lastConfigByExt[ext] }
-              : defaultExtConfig();
-          }
-          const nextLastPipeline = { ...s.lastPipelineByExt, [ext]: p };
-          return {
-            pipelinesByExt: next,
-            pipeline: vals[0] || "",
-            configByExt: nextConfig,
-            lastPipelineByExt: nextLastPipeline,
-          };
-        });
-      },
-      setConfigForExt: (ext, config) => {
-        set((s) => {
-          const current = s.configByExt[ext] ?? defaultExtConfig();
-          const updated = { ...current, ...config };
-
-          const nextGlobal: Partial<AppState> = {};
-          if (config.vllmEndpoint)
-            nextGlobal.vllmEndpoint = config.vllmEndpoint;
-          if (config.ollamaEndpoint)
-            nextGlobal.ollamaEndpoint = config.ollamaEndpoint;
-          if (config.doclingEndpoint)
-            nextGlobal.doclingEndpoint = config.doclingEndpoint;
-
-          return {
-            ...nextGlobal,
-            configByExt: {
-              ...s.configByExt,
-              [ext]: updated,
-            },
-            lastConfigByExt: {
-              ...s.lastConfigByExt,
-              [ext]: updated,
-            },
-          };
-        });
-      },
-      setConfigForFile: (filename, config) => {
-        set((s) => {
-          // Start with extension config as base if file config doesn't exist
-          const ext = filename.split(".").pop()?.toLowerCase() ?? "";
-          const base =
-            s.configByFile[filename] ??
-            s.configByExt[ext] ??
-            defaultExtConfig();
-          const updated = { ...base, ...config };
-          return {
-            configByFile: {
-              ...s.configByFile,
-              [filename]: updated,
-            },
-          };
-        });
-      },
-
-      setOpenrouterApiKey: (key) => set({ openrouterApiKey: key }),
-      setOpenrouterModel: (model) => set({ openrouterModel: model }),
-      setOpenrouterPrompt: (prompt) => set({ openrouterPrompt: prompt }),
-      setOpenrouterPagesPerBatch: (n) => set({ openrouterPagesPerBatch: n }),
-      setPdfEngine: (engine) => set({ pdfEngine: engine }),
-      setExcelSheet: (sheet) => set({ excelSheet: sheet }),
-      setExcelSheets: (sheets) => set({ excelSheets: sheets }),
-      setExcelColumn: (col) => set({ excelColumn: col }),
-      setExcelSelectedColumns: (cols) => set({ excelSelectedColumns: cols }),
-      setExcelColumns: (cols) => set({ excelColumns: cols }),
-
-      setOllamaEndpoint: (ep) =>
-        set((s) => {
-          const nextConfigByExt = { ...s.configByExt };
-          for (const ext in nextConfigByExt) {
-            nextConfigByExt[ext] = {
-              ...nextConfigByExt[ext],
-              ollamaEndpoint: ep,
-            };
-          }
-          const nextLastConfigByExt = { ...s.lastConfigByExt };
-          for (const ext in nextLastConfigByExt) {
-            nextLastConfigByExt[ext] = {
-              ...nextLastConfigByExt[ext],
-              ollamaEndpoint: ep,
-            };
-          }
-          return {
-            ollamaEndpoint: ep,
-            configByExt: nextConfigByExt,
-            lastConfigByExt: nextLastConfigByExt,
-          };
-        }),
-      setOllamaModel: (model) => set({ ollamaModel: model }),
-      setOllamaPrompt: (prompt) => set({ ollamaPrompt: prompt }),
-
-      setVllmEndpoint: (ep) =>
-        set((s) => {
-          const nextConfigByExt = { ...s.configByExt };
-          for (const ext in nextConfigByExt) {
-            nextConfigByExt[ext] = {
-              ...nextConfigByExt[ext],
-              vllmEndpoint: ep,
-            };
-          }
-          const nextLastConfigByExt = { ...s.lastConfigByExt };
-          for (const ext in nextLastConfigByExt) {
-            nextLastConfigByExt[ext] = {
-              ...nextLastConfigByExt[ext],
-              vllmEndpoint: ep,
-            };
-          }
-          return {
-            vllmEndpoint: ep,
-            configByExt: nextConfigByExt,
-            lastConfigByExt: nextLastConfigByExt,
-          };
-        }),
-      setVllmAdditionalEndpoints: (eps) =>
-        set({ vllmAdditionalEndpoints: eps }),
-      setVllmModel: (model) => set({ vllmModel: model }),
-      setVllmPrompt: (prompt) => set({ vllmPrompt: prompt }),
-
-      setDoclingEndpoint: (ep) =>
-        set((s) => {
-          const nextConfigByExt = { ...s.configByExt };
-          for (const ext in nextConfigByExt) {
-            nextConfigByExt[ext] = {
-              ...nextConfigByExt[ext],
-              doclingEndpoint: ep,
-            };
-          }
-          const nextLastConfigByExt = { ...s.lastConfigByExt };
-          for (const ext in nextLastConfigByExt) {
-            nextLastConfigByExt[ext] = {
-              ...nextLastConfigByExt[ext],
-              doclingEndpoint: ep,
-            };
-          }
-          return {
-            doclingEndpoint: ep,
-            configByExt: nextConfigByExt,
-            lastConfigByExt: nextLastConfigByExt,
-          };
-        }),
-
-      setParsedContent: (content) => set({ parsedContent: content }),
-      setParsedFilename: (name) => set({ parsedFilename: name }),
-      setParsedDocType: (docType) => set({ parsedDocType: docType }),
-      setParsedExcelRows: (rows) => set({ parsedExcelRows: rows }),
-      setIsParsing: (v) => set({ isParsing: v }),
-      setParseProgress: (pct, msg) =>
-        set({ parseProgress: pct, parseProgressMsg: msg ?? "" }),
-      setParseError: (err) => set({ parseError: err }),
-      setParsedResults: (results) => set({ parsedResults: results }),
-      setCurrentProcessingFile: (name) => set({ currentProcessingFile: name }),
-      setParseCache: (cache) => set({ parseCache: cache }),
-
-      setChunkingParams: (params) =>
-        set((s) => ({
-          chunkingParams: { ...s.chunkingParams, ...params },
-        })),
-
-      setEditedChunks: (chunks) =>
-        set({
-          editedChunks: chunks,
-          chunksHash: hashChunks(chunks),
-          embeddingsForChunksHash: null,
-          pineconeSuccess: null,
-          chromaSuccess: null,
-          faissSuccess: null,
-        }),
-      updateChunk: (index, text) =>
-        set((s) => {
-          const next = [...s.editedChunks];
-          next[index] = text;
-          return {
-            editedChunks: next,
-            chunksHash: hashChunks(next),
-            embeddingsForChunksHash: null,
-            pineconeSuccess: null,
-            chromaSuccess: null,
-            faissSuccess: null,
-          };
-        }),
-      deleteChunk: (index) =>
-        set((s) => {
-          const nextEditedChunks = s.editedChunks.filter((_, i) => i !== index);
-          const nextChunksHash = hashChunks(nextEditedChunks);
-          const nextChunkSources =
-            s.chunkSourceFiles.length === s.editedChunks.length
-              ? s.chunkSourceFiles.filter((_, i) => i !== index)
-              : s.chunkSourceFiles;
-
-          let nextEmbeddingsData = s.embeddingsData;
-          let nextEmbeddingsHash = null;
-          if (
-            s.embeddingsData &&
-            s.embeddingsData.length === s.editedChunks.length
-          ) {
-            nextEmbeddingsData = s.embeddingsData.filter((_, i) => i !== index);
-            if (nextEmbeddingsData.length === 0) {
-              nextEmbeddingsData = null;
-              nextEmbeddingsHash = null;
-            } else {
-              nextEmbeddingsHash = nextChunksHash;
-            }
-          }
-
-          return {
-            editedChunks: nextEditedChunks,
-            chunkSourceFiles: nextChunkSources,
-            chunksHash: nextChunksHash,
-            embeddingsData: nextEmbeddingsData,
-            embeddingsForChunksHash: nextEmbeddingsHash,
-            pineconeSuccess: null,
-            chromaSuccess: null,
-            faissSuccess: null,
-          };
-        }),
-      setIsChunking: (v) => set({ isChunking: v }),
-      setChunkSourceFiles: (files) => set({ chunkSourceFiles: files }),
-
-      setEmbeddingProvider: (provider) =>
-        set({ embeddingProvider: provider, lastEmbeddingProvider: provider }),
-      setVoyageApiKey: (key) => set({ voyageApiKey: key }),
-      setVoyageModel: (model) => set({ voyageModel: model }),
-      setCohereApiKey: (key) => set({ cohereApiKey: key }),
-      setCohereModel: (model) => set({ cohereModel: model }),
-      setOpenrouterEmbeddingModel: (model) =>
-        set({ openrouterEmbeddingModel: model }),
-      setEmbeddingDimensions: (dims) => set({ embeddingDimensions: dims }),
-      setOllamaEmbeddingModel: (model) => set({ ollamaEmbeddingModel: model }),
-      setOllamaEmbeddingEndpoint: (ep) => set({ ollamaEmbeddingEndpoint: ep }),
-      setVllmEmbeddingModel: (model) => set({ vllmEmbeddingModel: model }),
-      setVllmEmbeddingEndpoint: (ep) => set({ vllmEmbeddingEndpoint: ep }),
-      setEmbeddingsData: (data) =>
-        set({
-          embeddingsData: data,
-          embeddingsForChunksHash: data ? get().chunksHash : null,
-        }),
-      setEmbeddingsForChunksHash: (h) => set({ embeddingsForChunksHash: h }),
-      setEmbeddingChunkCache: (cache) => set({ embeddingChunkCache: cache }),
-      setEmbeddingsMeta: (meta) => set({ embeddingsMeta: meta }),
-      setIsEmbedding: (v) => set({ isEmbedding: v }),
-      setEmbeddingProgress: (pct, msg) =>
-        set({ embeddingProgress: pct, embeddingProgressMsg: msg ?? "" }),
-      setEmbeddingError: (err) => set({ embeddingError: err }),
-
-      setPineconeApiKey: (key) => set({ pineconeApiKey: key }),
-      setPineconeEnvKey: (key) => set({ pineconeEnvKey: key }),
-      setPineconeIndexName: (name) => set({ pineconeIndexName: name }),
-      setPineconeIndexes: (indexes) => set({ pineconeIndexes: indexes }),
-      setPineconeNamespace: (ns) => set({ pineconeNamespace: ns }),
-      setPineconeNamespaces: (namespaces) =>
-        set({ pineconeNamespaces: namespaces }),
-      setPineconeFieldMapping: (mapping) =>
-        set((s) => ({
-          pineconeFieldMapping: { ...s.pineconeFieldMapping, ...mapping },
-        })),
-      setIsUploadingPinecone: (v) => set({ isUploadingPinecone: v }),
-      setPineconeError: (err) => set({ pineconeError: err }),
-      setPineconeSuccess: (msg) => set({ pineconeSuccess: msg }),
-
-      setChromaMode: (mode) => set({ chromaMode: mode }),
-      setChromaLocalUrl: (url) => set({ chromaLocalUrl: url }),
-      setChromaApiKey: (key) => set({ chromaApiKey: key }),
-      setChromaTenant: (tenant) => set({ chromaTenant: tenant }),
-      setChromaDatabase: (db) => set({ chromaDatabase: db }),
-      setChromaDatabases: (databases) => set({ chromaDatabases: databases }),
-      setChromaCollectionName: (name) => set({ chromaCollectionName: name }),
-      setChromaCollections: (collections) =>
-        set({ chromaCollections: collections }),
-      setIsUploadingChroma: (v) => set({ isUploadingChroma: v }),
-      setChromaError: (err) => set({ chromaError: err }),
-      setChromaSuccess: (msg) => set({ chromaSuccess: msg }),
-
-      setFaissApiBase: (url) => set({ faissApiBase: url }),
-      setFaissIndexesDir: (dir) => set({ faissIndexesDir: dir }),
-      setFaissNewDbName: (name) => set({ faissNewDbName: name }),
-      setFaissDbPath: (path) => set({ faissDbPath: path }),
-      setFaissDbMode: (mode) => set({ faissDbMode: mode }),
-      setFaissDimension: (dimension) => set({ faissDimension: dimension }),
-      setFaissMetric: (metric) => set({ faissMetric: metric }),
-      setIsUploadingFaiss: (v) => set({ isUploadingFaiss: v }),
-      setFaissError: (err) => set({ faissError: err }),
-      setFaissSuccess: (msg) => set({ faissSuccess: msg }),
-      setSelectedVectorDb: (provider) => set({ selectedVectorDb: provider }),
-
-      setMongodbUri: (uri) => set({ mongodbUri: uri }),
-      setMongodbDatabases: (dbs) => set({ mongodbDatabases: dbs }),
-      setMongodbCollections: (colls) => set({ mongodbCollections: colls }),
-      setMongodbIndexes: (idxs) => set({ mongodbIndexes: idxs }),
-      setMongodbFieldMapping: (mapping) =>
-        set((s) => ({
-          mongodbFieldMapping: { ...s.mongodbFieldMapping, ...mapping },
-        })),
-      setIsUploadingMongodb: (v) => set({ isUploadingMongodb: v }),
-      setMongodbError: (err) => set({ mongodbError: err }),
-      setMongodbSuccess: (msg) => set({ mongodbSuccess: msg }),
-
-      setAllChunksCollapsed: (v) => set({ allChunksCollapsed: v }),
-
-      setSidebarCollapsed: (v) => set({ sidebarCollapsed: v }),
-      setSidebarWidth: (w) => {
-        set({ sidebarWidth: w });
-        if (typeof document !== "undefined") {
-          document.documentElement.style.setProperty(
-            "--sidebar-width",
-            `${w}px`,
-          );
-        }
-      },
-      setScrollActiveStep: (step) => set({ scrollActiveStep: step }),
-
-      setEnvKeys: (keys) =>
-        set((s) => ({ envKeys: { ...s.envKeys, ...keys } })),
-
-      resetChunkingDefaults: () =>
-        set({
-          chunkingParams: {
-            chunkingType: "recursive",
-            separators: DEFAULT_SEPARATORS,
-            chunkSize: DEFAULT_CHUNK_SIZE,
-            chunkOverlap: DEFAULT_CHUNK_OVERLAP,
-          },
-        }),
-
-      resetAll: () => {
-        const s = get();
-        if (typeof document !== "undefined") {
-          document.documentElement.style.setProperty(
-            "--sidebar-width",
-            "288px",
-          );
-        }
-        set({
-          files: [],
-          pipeline: "",
-          pipelinesByExt: {},
-          configByExt: {},
-          configByFile: {},
-          openrouterApiKey: s.envKeys.openrouter || s.openrouterApiKey || "",
-          openrouterModel: s.openrouterModel || "google/gemini-3-flash-preview",
-          openrouterPrompt: "",
-          pdfEngine: s.pdfEngine || "native",
-          excelSheet: "",
-          excelSheets: [],
-          excelColumn: "",
-          excelSelectedColumns: [],
-          excelColumns: [],
-          ollamaEndpoint: s.ollamaEndpoint || DEFAULT_OLLAMA_ENDPOINT,
-          ollamaModel: s.ollamaModel || "",
-          ollamaPrompt: "",
-          vllmEndpoint: s.vllmEndpoint || DEFAULT_VLLM_ENDPOINT,
-          vllmAdditionalEndpoints: s.vllmAdditionalEndpoints || [],
-          vllmModel: s.vllmModel || "",
-          vllmPrompt: "",
-          parsedContent: null,
-          parsedFilename: "",
-          parsedDocType: "",
-          parsedExcelRows: null,
-          parsedResults: [],
-          currentProcessingFile: "",
-          parseCache: {},
-          isParsing: false,
-          parseProgress: 0,
-          parseProgressMsg: "",
-          parseError: null,
-          chunkingParams: s.chunkingParams,
-          editedChunks: [],
-          chunkSourceFiles: [],
-          isChunking: false,
-          chunksHash: hashChunks([]),
-          embeddingProvider: s.lastEmbeddingProvider || "openrouter",
-          voyageApiKey: s.envKeys.voyage || s.voyageApiKey || "",
-          voyageModel: s.voyageModel || "voyage-4",
-          cohereApiKey: s.envKeys.cohere || s.cohereApiKey || "",
-          cohereModel: s.cohereModel || "embed-english-v3.0",
-          openrouterEmbeddingModel:
-            s.openrouterEmbeddingModel || "qwen/qwen3-embedding-8b",
-          embeddingDimensions:
-            s.embeddingDimensions || DEFAULT_EMBEDDING_DIMENSIONS,
-          ollamaEmbeddingModel: s.ollamaEmbeddingModel || "",
-          ollamaEmbeddingEndpoint:
-            s.ollamaEmbeddingEndpoint || DEFAULT_OLLAMA_ENDPOINT,
-          vllmEmbeddingModel: s.vllmEmbeddingModel || "",
-          vllmEmbeddingEndpoint:
-            s.vllmEmbeddingEndpoint || DEFAULT_VLLM_EMBEDDING_ENDPOINT,
-          embeddingsData: null,
-          embeddingsForChunksHash: null,
-          embeddingChunkCache: {},
-          embeddingsMeta: null,
-          isEmbedding: false,
-          embeddingProgress: 0,
-          embeddingProgressMsg: "",
-          embeddingError: null,
-          pineconeApiKey: s.envKeys.pinecone || s.pineconeApiKey || "",
-          pineconeEnvKey: s.pineconeEnvKey || "aws-us-east-1",
-          pineconeIndexName: s.pineconeIndexName || "",
-          pineconeIndexes: [],
-          pineconeNamespace: s.pineconeNamespace || "",
-          pineconeNamespaces: [],
-          pineconeFieldMapping: s.pineconeFieldMapping || {
-            idPrefix: "",
-            textField: "text",
-            filenameField: "filename",
-          },
-          isUploadingPinecone: false,
-          pineconeError: null,
-          pineconeSuccess: null,
-          chromaMode: s.chromaMode || "local",
-          chromaLocalUrl: s.chromaLocalUrl || DEFAULT_CHROMA_ENDPOINT,
-          chromaApiKey: "",
-          chromaTenant: s.chromaTenant || "",
-          chromaDatabase: s.chromaDatabase || "default_database",
-          chromaDatabases: [],
-          chromaCollectionName: s.chromaCollectionName || "",
-          chromaCollections: [],
-          isUploadingChroma: false,
-          chromaError: null,
-          chromaSuccess: null,
-          faissApiBase: s.faissApiBase || DEFAULT_FAISS_ENDPOINT,
-          faissIndexesDir: s.faissIndexesDir || "/app/data",
-          faissNewDbName: s.faissNewDbName || "index",
-          faissDbPath: s.faissDbPath || "/app/data/index.faiss",
-          faissDbMode: s.faissDbMode || "existing",
-          faissDimension: s.faissDimension || DEFAULT_EMBEDDING_DIMENSIONS,
-          faissMetric: s.faissMetric || "cosine",
-          isUploadingFaiss: false,
-          faissError: null,
-          faissSuccess: null,
-          mongodbUri: s.envKeys.mongodb || s.mongodbUri || "",
-          mongodbDatabases: [],
-          mongodbCollections: [],
-          mongodbIndexes: [],
-          mongodbFieldMapping: s.mongodbFieldMapping || {
-            database: "chunkcanvas",
-            collection: "chunks",
-            indexName: "vector_index",
-            vectorField: "embedding",
-            textField: "text",
-            metadataField: "metadata",
-            dimensions: DEFAULT_EMBEDDING_DIMENSIONS,
-            similarity: "cosine",
-          },
-          isUploadingMongodb: false,
-          mongodbError: null,
-          mongodbSuccess: null,
-          allChunksCollapsed: true,
-          scrollActiveStep: null,
-          sidebarWidth: 288,
-        });
-      },
-
-      resetDownstream: (fromStep) => {
-        const resets: Partial<AppState> = {};
-        if (fromStep <= 1) {
-          resets.pipeline = "";
-          resets.pipelinesByExt = {};
-          resets.configByExt = {};
-          resets.configByFile = {};
-        }
-        if (fromStep <= 2) {
-          resets.parsedContent = null;
-          resets.parsedExcelRows = null;
-          resets.parseError = null;
-          resets.parseProgress = 0;
-          resets.parsedResults = [];
-          resets.currentProcessingFile = "";
-        }
-        if (fromStep <= 3) {
-          resets.editedChunks = [];
-          resets.chunkSourceFiles = [];
-        }
-        if (fromStep <= 4) {
-          resets.embeddingsForChunksHash = null;
-          resets.embeddingError = null;
-          resets.embeddingProgress = 0;
-          resets.embeddingProgressMsg = "";
-        }
-        if (fromStep <= 5) {
-          resets.pineconeSuccess = null;
-          resets.pineconeError = null;
-          resets.chromaSuccess = null;
-          resets.chromaError = null;
-          resets.faissSuccess = null;
-          resets.faissError = null;
-          resets.mongodbSuccess = null;
-          resets.mongodbError = null;
-        }
-        set(resets);
-      },
-
-      _saveLastPipeline: (ext, pipeline) => {
-        set((s) => ({
-          lastPipelineByExt: { ...s.lastPipelineByExt, [ext]: pipeline },
-        }));
-      },
-      _saveLastConfig: (ext, config) => {
-        set((s) => ({
-          lastConfigByExt: { ...s.lastConfigByExt, [ext]: config },
-        }));
-      },
-    }),
-    {
-      name: "chunkcanvas-preferences",
-      version: 1,
-      partialize: (state) => ({
-        lastPipelineByExt: state.lastPipelineByExt,
-        lastConfigByExt: state.lastConfigByExt,
-        lastEmbeddingProvider: state.lastEmbeddingProvider,
-
-        openrouterModel: state.openrouterModel,
-        pdfEngine: state.pdfEngine,
-
-        ollamaEndpoint: state.ollamaEndpoint,
-        ollamaModel: state.ollamaModel,
-
-        vllmEndpoint: state.vllmEndpoint,
-        vllmAdditionalEndpoints: state.vllmAdditionalEndpoints,
-        vllmModel: state.vllmModel,
-
-        embeddingProvider: state.embeddingProvider,
-        voyageModel: state.voyageModel,
-        cohereModel: state.cohereModel,
-        openrouterEmbeddingModel: state.openrouterEmbeddingModel,
-        embeddingDimensions: state.embeddingDimensions,
-        ollamaEmbeddingModel: state.ollamaEmbeddingModel,
-        ollamaEmbeddingEndpoint: state.ollamaEmbeddingEndpoint,
-        vllmEmbeddingModel: state.vllmEmbeddingModel,
-        vllmEmbeddingEndpoint: state.vllmEmbeddingEndpoint,
-
-        pineconeEnvKey: state.pineconeEnvKey,
-        pineconeIndexName: state.pineconeIndexName,
-        pineconeNamespace: state.pineconeNamespace,
-        pineconeFieldMapping: state.pineconeFieldMapping,
-
-        chromaMode: state.chromaMode,
-        chromaLocalUrl: state.chromaLocalUrl,
-        chromaDatabase: state.chromaDatabase,
-        chromaCollectionName: state.chromaCollectionName,
-
-        faissApiBase: state.faissApiBase,
-        faissIndexesDir: state.faissIndexesDir,
-        faissNewDbName: state.faissNewDbName,
-        faissDbPath: state.faissDbPath,
-        faissDbMode: state.faissDbMode,
-        faissDimension: state.faissDimension,
-        faissMetric: state.faissMetric,
-        selectedVectorDb: state.selectedVectorDb,
-
-        mongodbFieldMapping: state.mongodbFieldMapping,
-
-        chunkingParams: state.chunkingParams,
-
-        allChunksCollapsed: state.allChunksCollapsed,
-        sidebarCollapsed: state.sidebarCollapsed,
-        sidebarWidth: state.sidebarWidth,
-      }),
-      merge: (persisted, current) => {
-        const p = persisted as Partial<AppState>;
-        return {
-          ...current,
-          ...p,
-          files: [],
-          pipeline: "",
-          pipelinesByExt: {},
-          configByExt: {},
-          parsedContent: null,
-          parsedFilename: "",
-          parsedDocType: "",
-          parsedExcelRows: null,
-          isParsing: false,
-          parseProgress: 0,
-          parseProgressMsg: "",
-          parseError: null,
-          parsedResults: [],
-          currentProcessingFile: "",
-          parseCache: {},
-          editedChunks: [],
-          chunkSourceFiles: [],
-          isChunking: false,
-          chunksHash: hashChunks([]),
-          embeddingsData: null,
-          isEmbedding: false,
-          embeddingsForChunksHash: null,
-          embeddingChunkCache: {},
-          embeddingsMeta: null,
-          embeddingError: null,
-          pineconeIndexes: [],
-          pineconeNamespaces: [],
-          isUploadingPinecone: false,
-          pineconeError: null,
-          pineconeSuccess: null,
-          chromaCollections: [],
-          isUploadingChroma: false,
-          chromaError: null,
-          chromaSuccess: null,
-          mongodbUri: "",
-          mongodbDatabases: [],
-          mongodbCollections: [],
-          mongodbIndexes: [],
-          isUploadingMongodb: false,
-          mongodbError: null,
-          mongodbSuccess: null,
-          scrollActiveStep: null,
-          envKeys: {
-            openrouter: "",
-            voyage: "",
-            cohere: "",
-            pinecone: "",
-            mongodb: "",
-          },
-        };
-      },
+export const useAppStore = create<AppState>()(
+  persist(() => ({ ...defaultPreferences, ...emptySession }), {
+    name: "chunkcanvas-preferences",
+    version: 3,
+    partialize: (state): Saved => {
+      const names = Object.keys(defaultPreferences) as (keyof Preferences)[];
+      return {
+        ...Object.fromEntries(names.map((name) => [name, state[name]])),
+        keys: state.rememberKeys ? changed(state.keys, DEFAULT_KEYS) : {},
+        servers: changed(state.servers, DEFAULT_SERVERS),
+        customServices:
+          state.customServices === DEFAULT_CUSTOM_SERVICES
+            ? undefined
+            : state.customServices.map((service) =>
+                state.rememberKeys ? service : { ...service, key: "" },
+              ),
+      };
     },
-  ),
+    migrate: (saved, version) =>
+      (version < 2 ? migrateV1(saved) : version < 3 ? migrateV2(saved) : saved) as Saved,
+    merge: (saved, current) => {
+      const merged: Record<string, unknown> = { ...current };
+      for (const [name, value] of Object.entries((saved ?? {}) as Saved)) {
+        const base = merged[name];
+        const isGroup = typeof base === "object" && base !== null && !Array.isArray(base);
+        merged[name] = isGroup ? { ...base, ...(value as object) } : value;
+      }
+      const state = merged as unknown as AppState;
+      state.embedding = {
+        ...state.embedding,
+        models: { ...DEFAULT_EMBEDDING_MODELS, ...state.embedding.models },
+      };
+      // A service that was removed may still be the saved choice.
+      const exists = (provider: string) =>
+        provider in PROVIDER_LABELS ||
+        state.customServices.some(({ id }) => id === provider);
+      if (!exists(state.embedding.provider)) state.embedding.provider = "openrouter";
+      state.parserByKind = Object.fromEntries(
+        Object.entries(state.parserByKind).filter(([, parser]) => exists(parser)),
+      );
+      return state;
+    },
+  }),
 );
+
+/** Merges a change into one group of settings, such as `keys` or `pinecone`. */
+export function updateGroup<
+  K extends "keys" | "servers" | "chunking" | "embedding" | "sidebar" | VectorDb,
+>(group: K, change: Partial<Preferences[K]>): void {
+  useAppStore.setState((state) => ({
+    [group]: { ...(state[group] as object), ...change },
+  }));
+}
+
+export function clearSession(): void {
+  useAppStore.setState(emptySession);
+}
+
+export function promptFor(state: Preferences, kind: MediaKind): string {
+  return state.prompts[kind] ?? DEFAULT_PROMPTS[kind];
+}
+
+export function defaultParsingModel(parser: ModelParserId, kind: MediaKind): string {
+  return (
+    DEFAULT_PARSING_MODELS[`${parser}:${kind}`] ?? DEFAULT_PARSING_MODELS[parser] ?? ""
+  );
+}
+
+/** The instructions to send. Speech models take the prompt as example text, so they only get a custom one. */
+export function promptToSend(
+  state: Preferences,
+  parser: ParserId,
+  kind: MediaKind,
+): string {
+  if (!takesPrompt(parser, kind)) return "";
+  return isSpeechModel(parser, kind)
+    ? (state.prompts[kind] ?? "")
+    : promptFor(state, kind);
+}
+
+export function parsingModelFor(
+  state: Pick<Preferences, "parsingModels">,
+  parser: ModelParserId,
+  kind: MediaKind,
+): string {
+  return state.parsingModels[`${parser}:${kind}`] || defaultParsingModel(parser, kind);
+}
+
+export function parserServer(parser: ParserId, kind: MediaKind): ServerName | null {
+  if (parser === "vllm") return kind === "audio" ? "vllmAudio" : "vllm";
+  return parser === "ollama" || parser === "docling" ? parser : null;
+}
+
+export function embeddingServer(provider: EmbeddingProvider): ServerName | null {
+  if (provider === "ollama") return "ollama";
+  return provider === "vllm" ? "vllmEmbeddings" : null;
+}
+
+type Services = Pick<Preferences, "servers" | "keys" | "customServices">;
+
+function customOf(state: Pick<Preferences, "customServices">, provider: string) {
+  return state.customServices.find(({ id }) => id === provider);
+}
+
+export function serviceName({ name, url }: CustomService): string {
+  if (name) return name;
+  return URL.canParse(url) ? new URL(url).host : "Custom service";
+}
+
+export function providerLabel(
+  state: Pick<Preferences, "customServices">,
+  provider: ParserId | EmbeddingProvider,
+): string {
+  if (provider in PROVIDER_LABELS) {
+    return PROVIDER_LABELS[provider as keyof typeof PROVIDER_LABELS];
+  }
+  const service = customOf(state, provider);
+  return service ? serviceName(service) : "Removed service";
+}
+
+/** The key to send. Empty for a local server, or when it is missing. */
+export function apiKeyOf(state: Services, provider: string): string {
+  return customOf(state, provider)?.key ?? state.keys[provider as KeyName] ?? "";
+}
+
+/** The address to call. Empty for a service whose address is known, or when it is missing. */
+export function endpointOf(
+  state: Services,
+  provider: ParserId | EmbeddingProvider,
+  server: ServerName | null,
+): string {
+  if (server) return state.servers[server];
+  return customOf(state, provider)?.url.replace(/\/+$/, "") ?? "";
+}
+
+/** Names the setup a vector came from. Vectors from different setups never mix. */
+export function vectorSetOf(embedding: EmbeddingSettings): string {
+  const { provider, models, dimensions } = embedding;
+  return `${provider}|${models[provider]}|${dimensions ?? "default"}`;
+}

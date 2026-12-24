@@ -7,15 +7,12 @@
     "build": "next build --turbopack",
     "start": "next start -p 7432",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint",
-    "update-models": "npx tsx scripts/update-models.ts"
+    "lint": "eslint"
   },
   "dependencies": {
-    "@langchain/core": "^1.5.1",
-    "@langchain/textsplitters": "^1.0.2",
-    "chromadb": "^3.5.0",
     "exceljs": "^4.4.0",
     "file-saver": "^2.0.5",
+    "heic-to": "^1.6.7",
     "js-tiktoken": "^1.0.21",
     "jszip": "^3.10.2",
     "mammoth": "^1.13.0",
@@ -31,7 +28,6 @@
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
     "@types/file-saver": "^2.0.7",
-    "@types/mongodb": "^4.0.6",
     "@types/node": "^22",
     "@types/react": "^19",
     "@types/react-dom": "^19",
