@@ -65,22 +65,28 @@ Do NOT summarise, paraphrase, or omit any content. Return the full page content.
 
 If a page contains any figures, diagrams, charts, or images:
 1. Mark the start with: [FIGURE_START: <brief_id>]
-2. Provide a detailed technical caption that describes the figure's content,
-   axes, labels, data trends, annotations, and any visible text.
+2. Give the figure's visible text, labels, axes, values, and connections.
+   If it has no text, state what is visible in one short sentence.
 3. Mark the end with: [FIGURE_END: <brief_id>]
 
-Return ONLY the extracted document content (text + figure captions).
-Do not add commentary or extra explanation outside the document content.`,
+Return ONLY the extracted document content (text + figure content).
+Do not add introductions such as "The figure shows", comments, or explanations.`,
 
-  image: `Describe this image in detail. Extract any visible text. If the image contains
-a document, table, or diagram, reproduce its content faithfully as Markdown.`,
+  image: `Return only the content of this image, exactly as it appears, as Markdown.
+Keep the original language, order, headings, lists, and tables.
+For charts and diagrams, include the labels, values, and connections.
+If there is no text, state what is visible in one short sentence.
+Do not add introductions such as "The image shows", comments, or explanations.`,
 
-  audio: `Transcribe this audio file completely. Return the full verbatim transcript.
-If there are multiple speakers, label them.`,
+  audio: `Return only the full verbatim transcript of this audio, in its original language.
+If there are multiple speakers, label them.
+Do not add introductions, summaries, or comments.`,
 
-  video: `Describe this video in detail. Provide a comprehensive summary of the visual
-content, any spoken dialogue or narration, on-screen text, and key events
-or actions. Preserve the language of any speech.`,
+  video: `Return only the content of this video, in the order it appears, as Markdown.
+Include the full speech word for word, the on-screen text, and the key actions.
+Keep the original language of the speech and text. Label multiple speakers.
+State actions directly in short sentences.
+Do not add introductions such as "The video shows", summaries, or comments.`,
 };
 
 export const IMAGE_MIME: Record<string, string> = {
