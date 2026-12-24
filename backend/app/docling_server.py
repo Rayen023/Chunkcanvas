@@ -4,27 +4,29 @@ import asyncio
 import json
 import logging
 import tempfile
-import traceback
+from collections.abc import AsyncIterator
+from functools import lru_cache
 from pathlib import Path
 
+from docling.datamodel.base_models import ConversionStatus, InputFormat
+from docling.datamodel.pipeline_options import (
+    PdfPipelineOptions,
+    VlmConvertOptions,
+    VlmPipelineOptions,
+)
+from docling.datamodel.vlm_engine_options import ApiVlmEngineOptions, VlmEngineType
+from docling.document_converter import DocumentConverter, PdfFormatOption
+from docling.pipeline.vlm_pipeline import VlmPipeline
+from docling_core.types.doc import DoclingDocument
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from docling.datamodel.base_models import ConversionStatus, InputFormat
-from docling.datamodel.pipeline_options import VlmConvertOptions, VlmPipelineOptions
-from docling.datamodel.vlm_engine_options import ApiVlmEngineOptions, VlmEngineType
-from docling.document_converter import DocumentConverter, PdfFormatOption
-from docling.pipeline.vlm_pipeline import VlmPipeline
-
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("docling-server")
 
-GRANITE_MODEL = "ibm-granite/granite-docling-258M"
-DEFAULT_VLLM_URL = "http://localhost:8000/v1/chat/completions"
-
-app = FastAPI(title="ChunkCanvas Docling Server", version="0.3.0")
+app = FastAPI(title="ChunkCanvas Docling Server", version="0.4.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -34,215 +36,119 @@ app.add_middleware(
 )
 
 
-def _build_converter(vllm_url: str, timeout: int) -> DocumentConverter:
-    vlm_options = VlmConvertOptions.from_preset(
-        "granite_docling",
-        engine_options=ApiVlmEngineOptions(
-            runtime_type=VlmEngineType.API,
-            url=vllm_url,
-            params={"skip_special_tokens": False},
-            timeout=timeout,
-            concurrency=1,
-        ),
+@lru_cache(maxsize=1)
+def _local_converter() -> DocumentConverter:
+    """Docling's own layout, table, and OCR models, run inside this process."""
+    return DocumentConverter(
+        format_options={
+            InputFormat.PDF: PdfFormatOption(pipeline_options=PdfPipelineOptions())
+        }
     )
 
-    pipeline_options = VlmPipelineOptions(
-        vlm_options=vlm_options,
+
+def _vllm_converter(vllm_url: str, timeout: int) -> DocumentConverter:
+    """The Granite Docling model, served by a separate vLLM server."""
+    options = VlmPipelineOptions(
+        vlm_options=VlmConvertOptions.from_preset(
+            "granite_docling",
+            engine_options=ApiVlmEngineOptions(
+                runtime_type=VlmEngineType.API,
+                url=vllm_url,
+                params={"skip_special_tokens": False},
+                timeout=timeout,
+                concurrency=1,
+            ),
+        ),
         enable_remote_services=True,
     )
-
     return DocumentConverter(
         format_options={
             InputFormat.PDF: PdfFormatOption(
-                pipeline_cls=VlmPipeline,
-                pipeline_options=pipeline_options,
+                pipeline_cls=VlmPipeline, pipeline_options=options
             )
         }
     )
 
 
+def _convert(content: bytes, vllm_url: str, timeout: int) -> DoclingDocument:
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "document.pdf"
+        path.write_bytes(content)
+        converter = (
+            _vllm_converter(vllm_url, timeout) if vllm_url else _local_converter()
+        )
+        result = converter.convert(path)
+    if result.status != ConversionStatus.SUCCESS:
+        raise RuntimeError(f"Conversion ended with status {result.status.value}")
+    return result.document
+
+
+async def _read_pdf(file: UploadFile) -> bytes:
+    if not (file.filename or "").lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only PDF files are supported")
+    return await file.read()
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
-
     return {"status": "ok"}
 
 
 class ParseResponse(BaseModel):
-
     filename: str
-
     markdown: str
+    num_pages: int
 
-    num_pages: int | None = None
 
-
-@app.post("/docling/parse", response_model=ParseResponse)
+@app.post("/docling/parse")
 async def parse_document(
     file: UploadFile = File(...),
-    vllm_url: str = Form(DEFAULT_VLLM_URL),
+    vllm_url: str = Form("", description="Leave empty to run Docling in this server"),
     timeout: int = Form(120),
 ) -> ParseResponse:
-
-    ext = (file.filename or "document.pdf").rsplit(".", 1)[-1].lower()
-
-    if ext != "pdf":
-
-        raise HTTPException(status_code=400, detail="Only PDF files are supported")
-
-    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
-
-        content = await file.read()
-
-        tmp.write(content)
-
-        tmp_path = Path(tmp.name)
-
+    content = await _read_pdf(file)
     try:
+        document = await asyncio.to_thread(_convert, content, vllm_url, timeout)
+    except Exception as exc:
+        logger.exception("Docling parse error")
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return ParseResponse(
+        filename=file.filename or "document.pdf",
+        markdown=document.export_to_markdown(),
+        num_pages=document.num_pages(),
+    )
 
-        converter = _build_converter(vllm_url=vllm_url, timeout=timeout)
 
-        result = await asyncio.to_thread(converter.convert, tmp_path)
-
-        if result.status != ConversionStatus.SUCCESS:
-
-            raise HTTPException(
-                status_code=500,
-                detail=f"Conversion failed with status: {result.status}",
-            )
-
-        markdown = result.document.export_to_markdown()
-
-        num_pages = len(result.pages)
-
-        return ParseResponse(
-            filename=file.filename or "document",
-            markdown=markdown,
-            num_pages=num_pages,
-        )
-
-    except HTTPException:
-
-        raise
-
-    except Exception as e:
-
-        logger.error("Docling parse error: %s", traceback.format_exc())
-
-        raise HTTPException(status_code=500, detail=str(e)) from e
-
-    finally:
-
-        tmp_path.unlink(missing_ok=True)
+def _event(name: str, data: dict[str, object]) -> str:
+    return f"event: {name}\ndata: {json.dumps(data)}\n\n"
 
 
 @app.post("/docling/parse/stream")
 async def parse_document_stream(
     file: UploadFile = File(...),
-    vllm_url: str = Form(DEFAULT_VLLM_URL),
+    vllm_url: str = Form("", description="Leave empty to run Docling in this server"),
     timeout: int = Form(120),
 ) -> StreamingResponse:
+    content = await _read_pdf(file)
 
-    ext = (file.filename or "document.pdf").rsplit(".", 1)[-1].lower()
-
-    if ext != "pdf":
-
-        raise HTTPException(status_code=400, detail="Only PDF files are supported")
-
-    file_content = await file.read()
-
-    def _sse_event(event: str, data: dict) -> str:
-
-        return f"event: {event}\ndata: {json.dumps(data)}\n\n"
-
-    async def event_generator():
-
-        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
-
-            tmp.write(file_content)
-
-            tmp_path = Path(tmp.name)
-
+    async def events() -> AsyncIterator[str]:
         try:
-
-            converter = _build_converter(vllm_url=vllm_url, timeout=timeout)
-
-            yield _sse_event(
-                "progress", {"status": "converting", "page": 0, "total_pages": 0}
-            )
-
-            result = await asyncio.to_thread(converter.convert, tmp_path)
-
-            if result.status != ConversionStatus.SUCCESS:
-
-                yield _sse_event(
-                    "error", {"message": f"Conversion failed: {result.status}"}
-                )
-
-                return
-
-            doc = result.document
-
-            num_pages = len(result.pages)
-
-            if hasattr(doc, "pages") and doc.pages:
-
-                pages = list(doc.pages.values())
-
-                for i in range(len(pages)):
-
-                    page_no = i + 1
-
-                    yield _sse_event(
-                        "progress",
-                        {
-                            "status": "processing",
-                            "page": page_no,
-                            "total_pages": num_pages,
-                        },
-                    )
-
-                    try:
-
-                        page_md = doc.export_to_markdown(page_no=page_no)
-
-                        yield _sse_event(
-                            "page_result",
-                            {
-                                "page": page_no,
-                                "markdown": page_md,
-                            },
-                        )
-
-                    except Exception:
-
-                        logger.debug("Could not export page %d individually", page_no)
-
-            markdown = doc.export_to_markdown()
-
-            yield _sse_event(
+            document = await asyncio.to_thread(_convert, content, vllm_url, timeout)
+            total = document.num_pages()
+            yield _event("progress", {"total_pages": total})
+            for page in range(1, total + 1):
+                markdown = document.export_to_markdown(page_no=page)
+                yield _event("page_result", {"page": page, "markdown": markdown})
+            yield _event(
                 "complete",
-                {
-                    "markdown": markdown,
-                    "num_pages": num_pages,
-                },
+                {"markdown": document.export_to_markdown(), "num_pages": total},
             )
-
-        except Exception as e:
-
-            logger.error("Docling stream parse error: %s", traceback.format_exc())
-
-            yield _sse_event("error", {"message": str(e)})
-
-        finally:
-
-            tmp_path.unlink(missing_ok=True)
+        except Exception as exc:
+            logger.exception("Docling stream parse error")
+            yield _event("error", {"message": str(exc)})
 
     return StreamingResponse(
-        event_generator(),
+        events(),
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
