@@ -1,6 +1,7 @@
 "use client";
 
-import type { Catalog, CatalogItem } from "@/app/lib/catalog";
+import { useCatalog, type Catalog, type CatalogItem } from "@/app/lib/catalog";
+import { DEFAULT_CHROMA_DATABASE, LOCAL_CHROMA } from "@/app/lib/constants";
 import { useIsLocalMode } from "@/app/lib/local-mode";
 import { updateGroup, useAppStore } from "@/app/lib/store";
 import type { ChromaSettings, VectorRecord } from "@/app/lib/types";
@@ -26,6 +27,7 @@ export default function Chroma({ records }: { records: VectorRecord[] | null }) 
   const change = (value: Partial<ChromaSettings>) => updateGroup("chroma", value);
   const connection: ChromaConnection =
     mode === "cloud" ? { mode, apiKey } : { mode, server };
+  const database = mode === "cloud" ? settings.database : LOCAL_CHROMA.database;
   const ready = mode === "local" || (apiKey !== "" && settings.tenant !== "");
   const scope = `${mode}:${mode === "cloud" ? `${apiKey}:${settings.tenant}` : server}`;
 
@@ -39,6 +41,14 @@ export default function Chroma({ records }: { records: VectorRecord[] | null }) 
           load: async () => toItems(await load()),
         }
       : null;
+
+  const collectionCatalog =
+    database === ""
+      ? null
+      : catalogOf(`collections:${database}`, () => listCollections(connection, settings));
+  const collections = useCatalog(collectionCatalog);
+  const existing = collections.items.some(({ id }) => id === settings.collection);
+  const isNew = settings.collection !== "" && collections.loadedAt > 0 && !existing;
 
   return (
     <div className="space-y-5">
@@ -60,7 +70,13 @@ export default function Chroma({ records }: { records: VectorRecord[] | null }) 
               <TextInput
                 id={id}
                 value={settings.tenant}
-                onChange={(event) => change({ tenant: event.target.value.trim() })}
+                onChange={(event) =>
+                  change({
+                    tenant: event.target.value.trim(),
+                    database: DEFAULT_CHROMA_DATABASE,
+                    collection: "",
+                  })
+                }
               />
             )}
           </Field>
@@ -69,6 +85,7 @@ export default function Chroma({ records }: { records: VectorRecord[] | null }) 
               <Picker
                 id={id}
                 noun="database"
+                picksOnly
                 catalog={catalogOf("databases", () =>
                   listDatabases(connection, settings),
                 )}
@@ -79,15 +96,14 @@ export default function Chroma({ records }: { records: VectorRecord[] | null }) 
           </Field>
         </div>
       )}
-      <Field label="Collection">
+      <Field label="Collection" hint={isNew && "New. Created when you upload."}>
         {(id) => (
           <Picker
             id={id}
             noun="collection"
             creates
-            catalog={catalogOf(`collections:${settings.database}`, () =>
-              listCollections(connection, settings),
-            )}
+            picksOnly
+            catalog={collectionCatalog}
             value={settings.collection}
             onChange={(collection) => change({ collection })}
           />
@@ -96,10 +112,11 @@ export default function Chroma({ records }: { records: VectorRecord[] | null }) 
       <UploadButton
         key={`${mode}:${settings.collection}`}
         records={records}
-        target={ready ? settings.collection : ""}
-        upload={(list, onProgress) =>
-          uploadToChroma(connection, settings, list, onProgress)
-        }
+        target={existing || isNew ? settings.collection : ""}
+        upload={async (list, onProgress) => {
+          await uploadToChroma(connection, settings, list, onProgress);
+          if (!existing) collections.reload();
+        }}
       />
     </div>
   );

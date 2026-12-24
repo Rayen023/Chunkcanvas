@@ -160,5 +160,6 @@ export const DEFAULT_CUSTOM_SERVICES: CustomService[] = process.env.NEXT_PUBLIC_
   : [];
 
 export const DEFAULT_CHROMA_TENANT = process.env.NEXT_PUBLIC_CHROMA_TENANT ?? "";
-export const DEFAULT_CHROMA_DATABASE =
-  process.env.NEXT_PUBLIC_CHROMA_DATABASE || "default_database";
+export const DEFAULT_CHROMA_DATABASE = process.env.NEXT_PUBLIC_CHROMA_DATABASE ?? "";
+/** The tenant and database that every local Chroma server starts with. */
+export const LOCAL_CHROMA = { tenant: "default_tenant", database: "default_database" };

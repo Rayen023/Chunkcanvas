@@ -102,3 +102,23 @@ export function migrateV2(saved: unknown): Bag {
   const { size, overlap } = (old.chunking ?? {}) as Bag;
   return { ...old, chunking: defined({ size, overlap }) };
 }
+
+/** Names that versions before 4 filled in, whether or not they existed. */
+const DEFAULT_NAMES: Record<string, Record<string, string>> = {
+  mongodb: { database: "chunkcanvas", collection: "chunks", indexName: "vector_index" },
+  chroma: { database: "default_database" },
+};
+
+/** Clears those names, so they are chosen from the user's own list instead. */
+export function withoutDefaultNames(saved: unknown): Bag {
+  const old = (saved ?? {}) as Bag;
+  const cleared = Object.entries(DEFAULT_NAMES).map(([group, names]) => [
+    group,
+    Object.fromEntries(
+      Object.entries((old[group] ?? {}) as Bag).filter(
+        ([name, value]) => value !== names[name],
+      ),
+    ),
+  ]);
+  return { ...old, ...Object.fromEntries(cleared) };
+}

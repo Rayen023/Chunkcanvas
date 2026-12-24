@@ -54,13 +54,18 @@ export default function Faiss({ records }: { records: VectorRecord[] | null }) {
       <div className="grid gap-4 sm:grid-cols-2">
         <Field
           label="Index"
-          hint={existing && `Holds ${plural(existing.total, "chunk")}.`}
+          hint={
+            existing
+              ? `Holds ${plural(existing.total, "chunk")}.`
+              : isNew && "New. Created when you upload."
+          }
         >
           {(id) => (
             <Picker
               id={id}
               noun="index"
               creates
+              picksOnly
               catalog={catalog}
               value={settings.path}
               onChange={(path) => change({ path })}

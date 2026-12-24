@@ -59,8 +59,14 @@ export async function POST(request: NextRequest) {
     }
   } catch (error) {
     console.error("MongoDB Error:", error);
+    const message = error instanceof Error ? error.message : "Failed to upload to MongoDB";
+    // MongoDB refuses a new database whose name only differs by case.
+    const taken = message.match(/different case already have: \[(.+?)\]/)?.[1];
     return NextResponse.json(
-      { success: false, message: error instanceof Error ? error.message : "Failed to upload to MongoDB" },
+      {
+        success: false,
+        message: taken ? `You already have a database named "${taken}". Choose it from the list.` : message,
+      },
       { status: 500 },
     );
   }

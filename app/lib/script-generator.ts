@@ -5,7 +5,13 @@ import {
   COMPATIBLE_URLS,
   GEMINI_API_URL,
 } from "./cloud";
-import { AUDIO_MIME, IMAGE_MIME, OPENROUTER_API_URL, VIDEO_MIME } from "./constants";
+import {
+  AUDIO_MIME,
+  IMAGE_MIME,
+  LOCAL_CHROMA,
+  OPENROUTER_API_URL,
+  VIDEO_MIME,
+} from "./constants";
 import { WORD_STYLES } from "./documents";
 import {
   extensionOf,
@@ -153,7 +159,11 @@ export function generateScript(
 
   const databases: Record<AppState["database"], Record<string, Value>> = {
     pinecone: { ...state.pinecone },
-    chroma: { ...state.chroma, server: state.servers.chroma },
+    chroma: {
+      ...state.chroma,
+      ...(state.chroma.mode === "local" && LOCAL_CHROMA),
+      server: state.servers.chroma,
+    },
     mongodb: { ...state.mongodb },
     faiss: { ...state.faiss, server: state.servers.faiss },
   };
@@ -1387,8 +1397,8 @@ def send(host, headers, vectors):
 
 
 def upload(chunks):
-    if not DATABASE["collection"]:
-        sys.exit("Set the collection name in DATABASE first.")
+    if not DATABASE["database"] or not DATABASE["collection"]:
+        sys.exit("Set the database and collection names in DATABASE first.")
     base, tenant, headers = DATABASE["server"], "default_tenant", None
     if DATABASE["mode"] == "cloud":
         base, tenant = "https://api.trychroma.com", DATABASE["tenant"]
@@ -1418,6 +1428,8 @@ def upload(chunks):
     from pymongo import MongoClient
     from pymongo.operations import SearchIndexModel
 
+    if not all(DATABASE[name] for name in ("database", "collection", "indexName")):
+        sys.exit("Set the database, collection, and index names in DATABASE first.")
     uri = secret("MONGODB_URI")
     with MongoClient(uri) as client:
         collection = client[DATABASE["database"]][DATABASE["collection"]]

@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Catalog, CatalogItem } from "@/app/lib/catalog";
 import { useCatalog } from "@/app/lib/catalog";
 import { formatPrice, formatTokens } from "@/app/lib/format";
@@ -30,11 +30,14 @@ function ListTitle({ children }: { children: ReactNode }) {
   );
 }
 
+const isSame = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
 /** Picks an item from a live list, with search. A name that is not listed can also be typed in. */
 export default function Picker({
   id,
   noun = "model",
   creates = false,
+  picksOnly = false,
   catalog,
   value,
   onChange,
@@ -48,6 +51,8 @@ export default function Picker({
   noun?: string;
   /** Typing a new name creates the item, instead of using an unlisted one. */
   creates?: boolean;
+  /** Chooses the item when the list holds just one and nothing is chosen yet. */
+  picksOnly?: boolean;
   /** Null when the list cannot be loaded yet. */
   catalog: Catalog<CatalogItem> | null;
   value: string;
@@ -55,7 +60,7 @@ export default function Picker({
   /** The model this app starts with. It comes first when the live list still has it. */
   defaultId?: string;
 }) {
-  const { items, loading, error, reload } = useCatalog(catalog);
+  const { items, loading, error, loadedAt, reload } = useCatalog(catalog);
   // Short lists are easy to scan without groups.
   const suggests = items.length > SUGGESTED_COUNT + 3 ? catalog?.suggests : undefined;
   const [open, setOpen] = useState(false);
@@ -88,9 +93,22 @@ export default function Picker({
   }, [items, search, suggests, defaultId]);
 
   const typed = query.trim();
-  const canUseTyped = typed !== "" && !matches.some((model) => model.id === typed);
+  // A new item whose name only differs by case is a mistake, and some databases refuse it.
+  const isListed = (name: string) =>
+    creates
+      ? items.find((item) => isSame(item.id, name) || isSame(item.name, name))
+      : items.find((item) => item.id === name);
+  const canUseTyped = typed !== "" && !isListed(typed);
   const choices = [...matches.map((model) => model.id), ...(canUseTyped ? [typed] : [])];
   const selected = items.find((model) => model.id === value);
+
+  const only = picksOnly && items.length === 1 ? items[0] : undefined;
+  const correctId = selected ? undefined : (value ? isListed(value) : only)?.id;
+  useEffect(() => {
+    if (loadedAt > 0 && correctId) onChange(correctId);
+    // It only has to run when the list or the choice changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadedAt, correctId]);
 
   const close = (refocus: boolean) => {
     setOpen(false);

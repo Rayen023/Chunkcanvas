@@ -1,3 +1,4 @@
+import { LOCAL_CHROMA } from "../constants";
 import { firstSource } from "../files";
 import type { ChromaSettings, VectorRecord } from "../types";
 
@@ -33,10 +34,10 @@ export async function chromaRequest<T>(
 
 function databasePath(
   connection: ChromaConnection,
-  { tenant, database }: ChromaSettings,
+  settings: ChromaSettings,
 ): string {
-  const owner = connection.mode === "cloud" ? tenant : "default_tenant";
-  return `/api/v2/tenants/${encodeURIComponent(owner)}/databases/${encodeURIComponent(database)}`;
+  const { tenant, database } = connection.mode === "cloud" ? settings : LOCAL_CHROMA;
+  return `/api/v2/tenants/${encodeURIComponent(tenant)}/databases/${encodeURIComponent(database)}`;
 }
 
 export async function listDatabases(

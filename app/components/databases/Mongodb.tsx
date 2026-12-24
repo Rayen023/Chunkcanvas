@@ -19,6 +19,11 @@ const SIMILARITIES = [
   { value: "euclidean", label: "Euclidean" },
 ];
 
+const CREATED_LATER = "New. Created when you upload.";
+
+const isNew = (name: string, list: { items: CatalogItem[]; loadedAt: number }) =>
+  name !== "" && list.loadedAt > 0 && !list.items.some((item) => item.id === name);
+
 const toItems = (names: string[]) => names.map((name) => ({ id: name, name }));
 
 const vectorFieldOf = (index: MongodbIndex) =>
@@ -35,69 +40,83 @@ export default function Mongodb({ records }: { records: VectorRecord[] | null })
     load: () => Promise<T[]>,
   ): Catalog<T> | null => (uri ? { id: `mongodb:${uri}:${id}`, load } : null);
 
-  const databases = catalogOf("databases", async () =>
+  const databaseCatalog = catalogOf("databases", async () =>
     toItems((await readMongodb(uri, { ...settings, database: "" })).databases),
   );
-  const collections = catalogOf(`${database}/collections`, async () =>
-    toItems((await readMongodb(uri, { ...settings, collection: "" })).collections),
-  );
-  const indexes = catalogOf(`${database}/${collection}/indexes`, async () =>
-    (await readMongodb(uri, settings)).indexes.map((index) => ({
-      id: index.name,
-      name: index.name,
-      dimensions: vectorFieldOf(index)?.numDimensions,
-      index,
-    })),
-  );
+  const collectionCatalog =
+    database === ""
+      ? null
+      : catalogOf(`${database}/collections`, async () =>
+          toItems((await readMongodb(uri, { ...settings, collection: "" })).collections),
+        );
+  const indexCatalog =
+    database === "" || collection === ""
+      ? null
+      : catalogOf(`${database}/${collection}/indexes`, async () =>
+          (await readMongodb(uri, settings)).indexes.map((index) => ({
+            id: index.name,
+            name: index.name,
+            dimensions: vectorFieldOf(index)?.numDimensions,
+            index,
+          })),
+        );
 
-  const { items, loadedAt, reload } = useCatalog(indexes);
-  const existing = items.find((item) => item.id === settings.indexName);
+  const databases = useCatalog(databaseCatalog);
+  const collections = useCatalog(collectionCatalog);
+  const indexes = useCatalog(indexCatalog);
+  const existing = indexes.items.find((item) => item.id === settings.indexName);
+  const isNewIndex = isNew(settings.indexName, indexes);
   const field = existing && vectorFieldOf(existing.index);
   const vectorField = field?.path ?? settings.vectorField;
 
   return (
     <div className="space-y-5">
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Database">
+        <Field label="Database" hint={isNew(database, databases) && CREATED_LATER}>
           {(id) => (
             <Picker
               id={id}
               noun="database"
               creates
-              catalog={databases}
+              picksOnly
+              catalog={databaseCatalog}
               value={database}
-              onChange={(value) => change({ database: value })}
+              onChange={(value) =>
+                value !== database &&
+                change({ database: value, collection: "", indexName: "" })
+              }
             />
           )}
         </Field>
-        <Field label="Collection">
+        <Field label="Collection" hint={isNew(collection, collections) && CREATED_LATER}>
           {(id) => (
             <Picker
               id={id}
               noun="collection"
               creates
-              catalog={collections}
+              picksOnly
+              catalog={collectionCatalog}
               value={collection}
-              onChange={(value) => change({ collection: value })}
+              onChange={(value) =>
+                value !== collection && change({ collection: value, indexName: "" })
+              }
             />
           )}
         </Field>
-        <Field
-          label="Search index"
-          hint={loadedAt > 0 && !existing && "Created when you upload."}
-        >
+        <Field label="Search index" hint={isNewIndex && CREATED_LATER}>
           {(id) => (
             <Picker
               id={id}
               noun="index"
               creates
-              catalog={indexes}
+              picksOnly={!!indexes.items[0] && !!vectorFieldOf(indexes.items[0].index)}
+              catalog={indexCatalog}
               value={settings.indexName}
               onChange={(indexName) => change({ indexName })}
             />
           )}
         </Field>
-        {loadedAt > 0 && !existing && (
+        {isNewIndex && (
           <Field label="Similarity">
             {(id) => (
               <Select
@@ -151,12 +170,18 @@ export default function Mongodb({ records }: { records: VectorRecord[] | null })
         key={`${database}/${collection}`}
         records={records}
         target={
-          uri && loadedAt > 0 && settings.indexName ? `${database}.${collection}` : ""
+          existing || isNewIndex ? `${database}.${collection}` : ""
         }
-        blocked={sizeMismatch(field?.numDimensions, records?.[0].vector.length)}
+        blocked={
+          existing && !field
+            ? "This index does not hold vectors. Choose another one, or type a new name."
+            : sizeMismatch(field?.numDimensions, records?.[0].vector.length)
+        }
         upload={async (list, onProgress) => {
           await uploadToMongodb(uri, { ...settings, vectorField }, list, onProgress);
           if (existing) return;
+          databases.reload();
+          collections.reload();
           try {
             await createSearchIndex(uri, settings, list[0].vector.length);
           } catch (err) {
@@ -164,7 +189,7 @@ export default function Mongodb({ records }: { records: VectorRecord[] | null })
               `The chunks were uploaded, but the search index was not created: ${messageOf(err)}`,
             );
           }
-          reload();
+          indexes.reload();
         }}
       />
     </div>

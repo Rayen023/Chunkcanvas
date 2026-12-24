@@ -70,12 +70,13 @@ export default function Pinecone({ records }: { records: VectorRecord[] | null }
 
   return (
     <div className="space-y-5">
-      <Field label="Index">
+      <Field label="Index" hint={isNew && "New. Created when you upload."}>
         {(id) => (
           <Picker
             id={id}
             noun="index"
             creates
+            picksOnly
             catalog={catalog}
             value={settings.index}
             onChange={(index) => change({ index, namespace: "" })}

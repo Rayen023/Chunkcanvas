@@ -13,7 +13,7 @@ import {
   DEFAULT_SERVERS,
 } from "./constants";
 import { isSpeechModel, PROVIDER_LABELS, takesPrompt } from "./files";
-import { migrateV1, migrateV2 } from "./store-migration";
+import { migrateV1, migrateV2, withoutDefaultNames } from "./store-migration";
 import type {
   ChromaSettings,
   Chunk,
@@ -125,9 +125,9 @@ const defaultPreferences: Preferences = {
     collection: "",
   },
   mongodb: {
-    database: "chunkcanvas",
-    collection: "chunks",
-    indexName: "vector_index",
+    database: "",
+    collection: "",
+    indexName: "",
     vectorField: "embedding",
     textField: "text",
     metadataField: "metadata",
@@ -162,7 +162,7 @@ type Saved = Partial<{ [K in keyof Preferences]: Partial<Preferences[K]> }>;
 export const useAppStore = create<AppState>()(
   persist(() => ({ ...defaultPreferences, ...emptySession }), {
     name: "chunkcanvas-preferences",
-    version: 3,
+    version: 4,
     partialize: (state): Saved => {
       const names = Object.keys(defaultPreferences) as (keyof Preferences)[];
       return {
@@ -178,7 +178,9 @@ export const useAppStore = create<AppState>()(
       };
     },
     migrate: (saved, version) =>
-      (version < 2 ? migrateV1(saved) : version < 3 ? migrateV2(saved) : saved) as Saved,
+      withoutDefaultNames(
+        version < 2 ? migrateV1(saved) : version < 3 ? migrateV2(saved) : saved,
+      ) as Saved,
     merge: (saved, current) => {
       const merged: Record<string, unknown> = { ...current };
       for (const [name, value] of Object.entries((saved ?? {}) as Saved)) {
