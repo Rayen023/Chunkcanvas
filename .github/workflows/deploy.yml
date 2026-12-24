@@ -32,9 +32,6 @@ jobs:
       - name: Check for circular imports
         run: npx madge --circular --extensions ts,tsx app/
 
-      - name: Update models data
-        run: npm run update-models
-
       - name: Run build
         run: npm run build
 

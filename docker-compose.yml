@@ -6,19 +6,23 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        - NEXT_PUBLIC_DEPLOYMENT_MODE
+        - NEXT_PUBLIC_OLLAMA_URL
+        - NEXT_PUBLIC_DOCLING_URL
+        - NEXT_PUBLIC_CHROMA_URL
+        - NEXT_PUBLIC_FAISS_URL
+        - NEXT_PUBLIC_VLLM_URL
+        - NEXT_PUBLIC_VLLM_AUDIO_URL
+        - NEXT_PUBLIC_VLLM_EMBEDDINGS_URL
+        - NEXT_PUBLIC_CHROMA_TENANT
+        - NEXT_PUBLIC_CHROMA_DATABASE
     container_name: chunkcanvas-web
     ports:
       - "127.0.0.1:7432:7432"
     env_file:
       - path: .env.local
         required: false
-    environment:
-      - NEXT_PUBLIC_OLLAMA_URL=http://localhost:11434
-      - NEXT_PUBLIC_VLLM_URL=http://localhost:8000
-      - NEXT_PUBLIC_DOCLING_URL=http://localhost:8020
-      - NEXT_PUBLIC_CHROMA_URL=http://localhost:8030
-      - NEXT_PUBLIC_FAISS_URL=http://localhost:8010
-
     restart: unless-stopped
     depends_on:
       - faiss
@@ -50,6 +54,8 @@ services:
     command: uvicorn app.docling_server:app --host 0.0.0.0 --port 8020 --proxy-headers --forwarded-allow-ips=*
     ports:
       - "127.0.0.1:8020:8020"
+    volumes:
+      - docling-models:/root/.cache
     env_file:
       - path: .env.local
         required: false
@@ -70,6 +76,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  docling-models:
   chunkcanvas-faiss-data:
     external: true
   chunkcanvas-chroma-data:

@@ -1,14 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { MongoClient } from "mongodb";
+import { mongodbProblem } from "@/app/lib/hosts";
 import { MongodbIndex } from "@/app/lib/types";
 
 export async function POST(request: NextRequest) {
   try {
     const { uri, database, collection } = await request.json();
 
-    if (!uri) {
-      return NextResponse.json({ success: false, message: "Missing URI" }, { status: 400 });
+    const problem = mongodbProblem(request, uri);
+    if (problem) {
+      return NextResponse.json({ success: false, message: problem }, { status: 403 });
     }
+
 
     const client = new MongoClient(uri, {
       serverSelectionTimeoutMS: 5000,
